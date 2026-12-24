@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#071a28" />
+  <meta name="description" content="Riptide — a code-only three.js ocean you can sail. Take the helm of a procedural tall ship, drive with WASD or the joystick, and shape the weather, wave violence, sun and water clarity." />
+  <title>Riptide — Interactive Ocean Study</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23071a28'/%3E%3Cpath d='M8 36c8-8 14-8 22 0s14 8 26 0M8 46c8-8 14-8 22 0s14 8 26 0' fill='none' stroke='%237fe3dd' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='43' cy='20' r='6' fill='%23ffd391'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <div id="app">
+    <canvas id="gl" aria-label="Interactive 3D ocean and sailing ship. Drag to look around or orbit, scroll to zoom, and use W A S D to sail."></canvas>
+
+    <header class="brand" aria-label="Riptide">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 40 40"><circle cx="29" cy="11" r="4.5"/><path d="M2 23c5-5 9-5 14 0s9 5 17 0 6-3 7-1M2 31c5-5 9-5 14 0s9 5 17 0 6-3 7-1"/></svg>
+      </div>
+      <div>
+        <p class="eyebrow">Interactive ocean study</p>
+        <h1>Riptide</h1>
+      </div>
+    </header>
+
+    <div class="hint" id="hint">
+      <span class="desktop-hint"><b>W A S D</b> sail · <b>Drag</b> look / orbit · <b>Scroll</b> zoom · <b>Shift + drag</b> stir · <b>T</b> weather</span>
+      <span class="touch-hint"><b>Joystick</b> sail · <b>Drag</b> look / orbit · <b>Pinch</b> zoom</span>
+    </div>
+
+    <section class="conditions panel" aria-label="Sea conditions">
+      <div class="panel-head"><span>Conditions</span><span class="live"><i></i>Live</span></div>
+      <div class="weather">
+        <div class="row"><span id="weather-label">Weather</span><output id="weather-out">Clear</output></div>
+        <div class="seg" id="weather-seg" role="group" aria-labelledby="weather-label">
+          <button type="button" class="seg-btn" data-weather="clear" aria-pressed="true">Clear</button>
+          <button type="button" class="seg-btn" data-weather="rain" aria-pressed="false">Rain</button>
+          <button type="button" class="seg-btn" data-weather="storm" aria-pressed="false">Storm</button>
+        </div>
+        <button type="button" class="sound-btn" id="btn-sound" aria-pressed="true" title="Weather sound (M)"><span class="sound-dot" aria-hidden="true"></span>Sound <span id="sound-state">On</span></button>
+      </div>
+      <label for="sun">
+        <span class="row"><span>Sun height</span><output id="sun-out">10°</output></span>
+        <input id="sun" type="range" min="0" max="1" step="0.005" value="0.17" />
+      </label>
+      <label for="sea">
+        <span class="row"><span>Wave violence</span><output id="sea-out">Moderate</output></span>
+        <input id="sea" type="range" min="0.05" max="2" step="0.01" value="1" />
+      </label>
+      <label for="clarity">
+        <span class="row"><span>Water clarity</span><output id="clarity-out">58%</output></span>
+        <input id="clarity" type="range" min="0.15" max="1" step="0.01" value="0.58" />
+      </label>
+    </section>
+
+    <div id="toast" role="status" aria-live="polite"></div>
+
+    <footer class="dock">
+      <div class="dock-actions">
+        <button id="btn-churn" class="btn" type="button" title="Shift + drag the water to stir, or Shift + S">Churn</button>
+      </div>
+    </footer>
+
+    <div class="joystick" id="joystick">
+      <div class="joy-base" id="joy-base" aria-label="Sail joystick. Drag up to drive, down to reverse, left and right to steer." role="group">
+        <span class="joy-tick joy-tick-n" aria-hidden="true"></span>
+        <span class="joy-tick joy-tick-s" aria-hidden="true"></span>
+        <span class="joy-tick joy-tick-w" aria-hidden="true"></span>
+        <span class="joy-tick joy-tick-e" aria-hidden="true"></span>
+        <div class="joy-knob" id="joy-knob"></div>
+      </div>
+    </div>
+
+    <button id="btn-ui" class="ui-toggle" type="button" title="Toggle interface (H)">Hide UI <kbd>H</kbd></button>
+    <button id="btn-fullscreen" class="ui-toggle fs-toggle" type="button" aria-pressed="false" title="Fullscreen">Fullscreen</button>
+
+    <div id="loader">
+      <div class="loader-inner">
+        <div class="loader-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40"><circle cx="29" cy="11" r="4.5"/><path d="M2 23c5-5 9-5 14 0s9 5 17 0 6-3 7-1M2 31c5-5 9-5 14 0s9 5 17 0 6-3 7-1"/></svg>
+        </div>
+        <p class="eyebrow">Riptide</p>
+        <p class="loader-text" id="loader-text">Charting the swell…</p>
+        <div class="loader-bar"><i></i></div>
+      </div>
+    </div>
+
+    <div id="fatal" role="alert" hidden></div>
+    <noscript><div class="noscript">Riptide needs JavaScript and WebGL 2 to run.</div></noscript>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>
