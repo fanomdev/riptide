@@ -994,7 +994,9 @@ export class Ship {
     const windFactor = clamp(0.56 + wind * 0.135, 0.6, 1.0);
     // Wind alone fills the canvas: harder in a strong breeze and with the wind astern,
     // slack and half-empty with the wind on the bow.
-    const windFill = clamp((0.44 + 0.15 * Math.min(wind, 3.4)) * (0.52 + 0.48 * Math.max(windAlign, 0)), 0, 1);
+    // ...and in a dead calm even a bow pointed downwind gets nothing: the breeze factor
+    // scales the fill to nothing, so the canvas hangs flat.
+    const windFill = clamp((0.44 + 0.15 * Math.min(wind, 3.4)) * (0.52 + 0.48 * Math.max(windAlign, 0)), 0, 1) * breeze;
     const underWay = clamp((0.38 + 0.62 * speedRatio) * windFactor, 0, 1);
     const fillTarget = stalled ? 0 : (atHelm ? Math.max(underWay, windFill) : windFill);
     this.sailFill = damp(this.sailFill, fillTarget, fillTarget > this.sailFill ? 1.65 : 2.5, dt);

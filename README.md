@@ -1,5 +1,7 @@
 # Riptide — interactive ocean study
 
+![Riptide — a tall ship under full sail on a sunlit open sea with islands on the horizon](public/og.jpg)
+
 A three.js / WebGL ocean you can sail and dive into. The sky, clouds, sun shafts, waves, weather,
 rain, lightning, seabed, the tall ship and her sails are generated at runtime from code. The
 kelp forest is grown from a bundled plant model (`public/models/`) with two lighter distance

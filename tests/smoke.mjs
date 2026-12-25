@@ -181,8 +181,9 @@ try {
     const wrap = (v) => Math.abs(Math.atan2(Math.sin(v), Math.cos(v)));
     const main = s.squareSails[3];
     const depth = () => { let mn = 1e9, mx = -1e9; for (let k = 0; k < main.pos.count; k++) { const z = main.pos.getZ(k); if (z < mn) mn = z; if (z > mx) mx = z; } return mx - mn; };
-    // (a) bow pointed downwind, nobody at the helm for 40 s of clear-weather breeze
-    s.yaw = down; s.speed = 0; s.baseX = 0; s.baseZ = 0; s.sailHoist = 0; s.sailFill = 0;
+    // (a) bow pointed downwind, nobody at the helm and the rudder amidships (no leftover
+    // turn from the steering checks above) for 40 s of clear-weather breeze
+    s.yaw = down; s.speed = 0; s.baseX = 0; s.baseZ = 0; s.sailHoist = 0; s.sailFill = 0; s._yawRate = 0; s.steer = 0;
     for (let i = 0; i < 1200; i++) s.update(dt, 0, sea, 1000 + i * dt, { input: { throttle: 0, steer: 0 }, wind });
     const a = { speed: s.speed, hoist: s.sailHoist, fill: s.sailFill, drive: s.windDrive, push: s.windPush, x: s.baseX, z: s.baseZ, yawDrift: wrap(s.yaw - down), roll: Math.abs(s.roll), belly: depth() };
     // (b) bow pointed straight into the wind, coasting at speed: she loses way, stops, furls
