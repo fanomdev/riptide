@@ -104,6 +104,7 @@ export function createMarineSnow(scene) {
   });
 
   const points = new THREE.Points(geo, material);
+  geo.setDrawRange(0, COUNT);
   points.name = 'marine-snow';
   points.frustumCulled = false;
   points.renderOrder = 27;
@@ -113,6 +114,11 @@ export function createMarineSnow(scene) {
   return {
     points,
     uniforms,
+    /** Graphics tier: draw only a fraction of the suspended particles. */
+    setQuality({ snow = 1 } = {}) {
+      const k = Math.max(0.1, Math.min(1, snow));
+      geo.setDrawRange(0, Math.max(1, Math.round(COUNT * k)));
+    },
     update(time, camera, fade, scale, flash = 0, flashColor = null) {
       uniforms.uTime.value = time;
       uniforms.uCenter.value.copy(camera.position);

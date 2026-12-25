@@ -16,6 +16,7 @@ export class Rain {
     this.intensity = 0;
     this.elapsed = 0;
     this.underwater = 0;   // 0 above water .. 1 below: streaks fade out under the surface
+    this.streakScale = 1;  // graphics tier: fraction of the streak buffer drawn
 
     const geo = new THREE.BufferGeometry();
     const verts = DROPS * 2;
@@ -117,6 +118,7 @@ export class Rain {
     this.material.glslVersion = THREE.GLSL3;
 
     this.lines = new THREE.LineSegments(geo, this.material);
+    geo.setDrawRange(0, DROPS * 2);
     this.lines.frustumCulled = false;
     this.lines.renderOrder = 26;
     this.lines.name = 'rain';
@@ -140,6 +142,12 @@ export class Rain {
    * @param weather  Weather blend (rain 0..1)
    * @param avoid    optional { x, z, r } circle kept clear (ship hull)
    */
+  /** Graphics tier: draw only a fraction of the rain streaks (each drop is two vertices). */
+  setQuality({ streaks = this.streakScale } = {}) {
+    this.streakScale = clamp(streaks, 0.1, 1);
+    this.lines.geometry.setDrawRange(0, Math.max(2, Math.round(DROPS * 2 * this.streakScale)));
+  }
+
   /** Underwater blend (0 above water .. 1 below); rain streaks only exist in the air. */
   setUnderwater(k) {
     this.underwater = clamp(k, 0, 1);

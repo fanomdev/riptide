@@ -55,6 +55,15 @@
         </div>
         <button type="button" class="sound-btn" id="btn-sound" aria-pressed="true" title="Weather sound (M)"><span class="sound-dot" aria-hidden="true"></span>Sound <span id="sound-state">On</span></button>
       </div>
+      <div class="quality">
+        <div class="row"><span id="quality-label">Graphics</span><output id="quality-out">Auto</output></div>
+        <div class="seg seg-4" id="quality-seg" role="group" aria-labelledby="quality-label">
+          <button type="button" class="seg-btn" data-quality="low" aria-pressed="false">Low</button>
+          <button type="button" class="seg-btn" data-quality="medium" aria-pressed="false">Medium</button>
+          <button type="button" class="seg-btn" data-quality="high" aria-pressed="false">High</button>
+          <button type="button" class="seg-btn" data-quality="auto" aria-pressed="true">Auto</button>
+        </div>
+      </div>
       <label for="sun">
         <span class="row"><span>Sun height</span><output id="sun-out">10°</output></span>
         <input id="sun" type="range" min="0" max="1" step="0.005" value="0.17" />

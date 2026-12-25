@@ -20,6 +20,7 @@ import * as THREE from 'three';
 import { SEABED_Y, ambientWaveAt } from '../waves.js';
 import { loadKelpModel, KELP_MODEL_HEIGHT } from './kelpModel.js';
 import { view } from '../viewCull.js';
+import { quality } from '../quality.js';
 
 const GRID = 18;             // GRID x GRID cells around the camera ((18 - 1) * 13 = 221 m of forest)
 const CELL = 13;             // metres per cell
@@ -278,7 +279,20 @@ export function createKelp(scene, renderer = null) {
       group.add(mesh);
       // Each patch of forest is its own view part: off-screen patches are hidden (and
       // their sway skipped in update) until the camera looks their way again.
-      view.add({ name: b.name, kind: 'kelp', sphere: b.sphere, apply: (on) => { mesh.visible = on; } });
+      // The draw gate adds the graphics tier: Low keeps only the nearest level of detail
+      // and skips the forest entirely while the camera is above the opaque surface;
+      // Medium keeps near and middle plants and hides them above water too. The gate
+      // only stops the draw — the sway keeps running for whatever is in view.
+      b.entry = view.add({
+        name: b.name, kind: 'kelp', sphere: b.sphere,
+        gate: () => {
+          const q = quality.preset;
+          if (!q.kelpLods[b.lod]) return false;
+          if (!q.kelpAbove && shared.uKelpUnder.value <= 0.02) return false;
+          return true;
+        },
+        apply: (on) => { mesh.visible = on; },
+      });
     }
     ready = true;
     stats.ready = true;
@@ -349,8 +363,9 @@ export function createKelp(scene, renderer = null) {
         const p = plants[i];
         if (!p.active) continue;
         // Pending patches (outside the camera's view) keep their last pose and cost nothing.
+        // A patch hidden only by the draw gate (graphics tier / above water) still sways.
         const pb = p.bucket;
-        if (!pb.mesh || !pb.mesh.visible) continue;
+        if (!pb.mesh || (pb.entry ? pb.entry.on === false : !pb.mesh.visible)) continue;
         awake++;
         // The plant's holdfast rides the passing swell: its slope and the rise and fall of
         // the surface are the drive, so the fronds lean with every crest that rolls over.
@@ -387,7 +402,7 @@ export function createKelp(scene, renderer = null) {
       stats.bendMax = bendMax;
       stats.tipsMax = maxTop + 1.2;   // headroom for the wave lift term at the tips
       stats.tipsMin = SEABED_Y;
-      for (const b of buckets) if (b.mesh && b.used && b.mesh.visible) b.bendAttr.needsUpdate = true;
+      for (const b of buckets) if (b.mesh && b.used && (b.entry ? b.entry.on : b.mesh.visible)) b.bendAttr.needsUpdate = true;
     },
   };
 }

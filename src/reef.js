@@ -19,6 +19,7 @@ import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SEABED_Y } from './waves.js';
 import { view } from './viewCull.js';
+import { quality } from './quality.js';
 
 const CELL = 18;               // metres per reef cell
 const GRID = 13;               // cells across the window
@@ -552,7 +553,12 @@ export function createReef(scene) {
       type.buckets.push(b);
       group.add(mesh);
       // Each reef bucket is a view part: only buckets the camera can see are drawn.
-      view.add({ name: mesh.name, kind: 'reef', sphere: () => mesh.boundingSphere, apply: (on) => { mesh.visible = on; } });
+      // Low also stops drawing the reef while the camera is above the opaque surface.
+      view.add({
+        name: mesh.name, kind: 'reef', sphere: () => mesh.boundingSphere,
+        gate: () => quality.preset.reefAbove || reefUnder > 0.02,
+        apply: (on) => { mesh.visible = on; },
+      });
     }
     T[type.key] = type;
     if (type.weight > 0) { weightTotal += type.weight; type.w0 = weightTotal - type.weight; }
@@ -589,6 +595,7 @@ export function createReef(scene) {
   const tmpColor = new THREE.Color();
   let lastCx = null, lastCz = null, camPos = null;
   let streams = 0;
+  let reefUnder = 0;       // underwater blend seen by the last update (reef draw gate)
 
   const stats = {
     rocks: 0, corals: 0, grass: 0, starfish: 0, urchins: 0, bubbles: 0, streams: 0,
@@ -746,7 +753,7 @@ export function createReef(scene) {
     }
     bubbleGeo.attributes.position.needsUpdate = true;
     bubbleGeo.attributes.aBubble.needsUpdate = true;
-    bubbleGeo.setDrawRange(0, streams * PER_STREAM);
+    bubbleGeo.setDrawRange(0, Math.max(1, Math.round(streams * PER_STREAM * quality.preset.bubbles)));
 
     stats.rocks = rocks; stats.corals = corals; stats.grass = grass;
     stats.starfish = stars; stats.urchins = urchins; stats.streams = streams;
@@ -773,6 +780,7 @@ export function createReef(scene) {
     },
     update(dt, time, sky, camera, under = 0, viewHeight = 800) {
       shared.uReefTime.value = time;
+      reefUnder = under;
       bubbleU.uTime.value = time;
       bubbleU.uUnder.value = under;
       bubbleU.uFogD.value = scene.fog ? scene.fog.density : 0;
@@ -783,6 +791,10 @@ export function createReef(scene) {
       const cx = Math.floor((camPos ? camPos.x : 0) / CELL), cz = Math.floor((camPos ? camPos.z : 0) / CELL);
       if (cx !== lastCx || cz !== lastCz) place(cx, cz);
       bubbles.visible = under > 0.02 && streams > 0;
+      // Graphics tier trims the bubble streams; the draw range follows it live.
+      if (streams > 0) {
+        bubbleGeo.setDrawRange(0, Math.max(1, Math.round(streams * PER_STREAM * quality.preset.bubbles)));
+      }
     },
   };
 }

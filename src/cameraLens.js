@@ -333,6 +333,8 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
   rayMesh.visible = false;
   overlayScene.add(rayMesh);
   let rayW = 0, rayH = 0;
+  let rayScale = 0.5;          // resolution factor of the shaft march (graphics tier)
+  let sheetEnabled = true;     // draw the water-on-lens composite when surfacing
   const _size = new THREE.Vector2();
 
   let aspect = camera.aspect || 1;
@@ -445,11 +447,25 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
    * half-res target and the water composite goes to the canvas, with the overlay on top.
    */
   function renderFrame(renderer, worldScene, camera) {
-    // The marched shafts always go into their own half-res HDR target first, so the
-    // overlay can add a soft tent-upsampled light layer whether or not water is on the glass.
+    // Keep the renderer's frame statistics across every pass drawn here (shafts, world,
+    // water composite, overlay), so renderer.info reports the whole frame's work.
+    const autoReset = renderer.info.autoReset;
+    renderer.info.autoReset = false;
+    renderer.info.reset();
+    try {
+      drawFrame(renderer, worldScene, camera);
+    } finally {
+      renderer.info.autoReset = autoReset;
+    }
+  }
+
+  function drawFrame(renderer, worldScene, camera) {
+    // The marched shafts always go into their own HDR target first (half-res on High,
+    // smaller on lighter tiers), so the overlay can add a soft tent-upsampled light
+    // layer whether or not water is on the glass.
     if (rayMesh.visible) {
       renderer.getDrawingBufferSize(_size);
-      const rw = Math.max(2, Math.round(_size.x * 0.5)), rh = Math.max(2, Math.round(_size.y * 0.5));
+      const rw = Math.max(2, Math.round(_size.x * rayScale)), rh = Math.max(2, Math.round(_size.y * rayScale));
       if (rw !== rayW || rh !== rayH) {
         rayRT.setSize(rw, rh);
         rayW = rw; rayH = rh;
@@ -463,7 +479,9 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
       renderer.setRenderTarget(prevTarget);
     }
 
-    const compositing = sheet > 0.002;
+    // The sheet still runs its life (mist, drain state) on every tier; the lighter tiers
+    // simply skip drawing the half-res composite through the moving water film.
+    const compositing = sheet > 0.002 && sheetEnabled;
     if (!compositing) {
       renderer.setRenderTarget(null);
       renderer.setClearColor(0x000000, 1);
@@ -513,11 +531,18 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
     get shaft() { return shaft; },
     get rays() { return rayMesh.visible; },
     get sheet() { return sheet; },
+    get sheetEnabled() { return sheetEnabled; },
+    get rayScale() { return rayScale; },
     get drain() { return drain; },
     get film() { return 0; },        // no drying film any more: the sheet's end is clean
     get splash() { return splash; },
     get triggers() { return triggers; },
     get active() { return mesh.visible || rayMesh.visible; },
-    get compositing() { return sheet > 0.002; },
+    get compositing() { return sheet > 0.002 && sheetEnabled; },
+    /** Graphics tier: shaft march resolution factor and whether the surfacing sheet draws. */
+    setQuality({ rayScale: rs = rayScale, sheet: sh = sheetEnabled } = {}) {
+      rayScale = clamp(rs, 0.2, 1);
+      sheetEnabled = !!sh;
+    },
   };
 }

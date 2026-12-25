@@ -15,6 +15,7 @@ import { createLightUniforms } from './underwater/light.js';
 import { createCameraLens } from './cameraLens.js';
 import { createFog } from './fog.js';
 import { view } from './viewCull.js';
+import { quality } from './quality.js';
 import { Ship } from './ship.js';
 import { Spray } from './spray.js';
 import { BASE_WIND_ANGLE } from './waves.js';
@@ -36,13 +37,20 @@ function fatal(message) {
 
 let renderer;
 try {
-  renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance', stencil: false });
+  // Anti-aliasing is fixed once the context exists: the chosen graphics mode (or the
+  // device hint Auto starts from) decides it here, so changing it applies on reload.
+  renderer = new THREE.WebGLRenderer({ canvas, antialias: quality.antialias, alpha: false, powerPreference: 'high-performance', stencil: false });
 } catch (err) {
   fatal('WebGL 2 could not start in this browser. Enable hardware acceleration or try a current desktop browser.');
   throw err;
 }
-const MAX_DPR = 1.5;
-let dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+// Device pixel ratio capped per graphics tier, then scaled by the adaptive render scale
+// (quality.renderScale moves between the tier's min and max when frames run slow/fast).
+let dpr = 1;
+function targetDpr() {
+  return Math.min(window.devicePixelRatio || 1, quality.preset.dprCap) * quality.renderScale;
+}
+dpr = targetDpr();
 renderer.setPixelRatio(dpr);
 renderer.setSize(window.innerWidth, window.innerHeight, false);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -574,7 +582,7 @@ seaInput.addEventListener('input', onSea);
 clarityInput.addEventListener('input', onClarity);
 
 // ---------------- Weather + sound ----------------
-const weatherBtns = new Map([...document.querySelectorAll('.seg-btn')].map((b) => [b.dataset.weather, b]));
+const weatherBtns = new Map([...document.querySelectorAll('#weather-seg .seg-btn')].map((b) => [b.dataset.weather, b]));
 const soundBtn = $('btn-sound');
 const WEATHER_NOTES = {
   clear: 'Skies clearing.',
@@ -620,19 +628,57 @@ soundBtn.addEventListener('click', () => setSound(!audio.enabled, { announce: tr
 // ---------------- Sizing ----------------
 const _bufSize = new THREE.Vector2();
 function resize() {
-  dpr = Math.min(window.devicePixelRatio || 1, MAX_DPR);
+  dpr = targetDpr();
   renderer.setPixelRatio(dpr);
   renderer.setSize(window.innerWidth, window.innerHeight, false);
   camera.aspect = window.innerWidth / Math.max(1, window.innerHeight);
   camera.updateProjectionMatrix();
-  ocean.setReflectionSize(768, clamp(Math.round(768 / camera.aspect), 320, 1024));
+  const rw = quality.preset.reflectionWidth;
+  ocean.setReflectionSize(rw, clamp(Math.round(rw / camera.aspect), 160, 1024));
   renderer.getDrawingBufferSize(_bufSize);
   spray.setViewport(_bufSize.y, camera.fov);
 }
 window.addEventListener('resize', resize);
 
+// ---------------- Graphics quality ----------------
+const QUALITY_NOTES = {
+  low: 'Graphics: Low — lighter fog, spray, rain and bubbles, no anti-aliasing (applies after reload).',
+  medium: 'Graphics: Medium — a balance of reflections, fog and particles.',
+  high: 'Graphics: High — full fog, reflections, spray and particles.',
+  auto: 'Graphics: Auto — the tier follows how smoothly the scene runs.',
+};
+const qualityBtns = new Map([...document.querySelectorAll('#quality-seg .seg-btn')].map((b) => [b.dataset.quality, b]));
+function applyQualityUI() {
+  for (const [m, b] of qualityBtns) b.setAttribute('aria-pressed', m === quality.mode ? 'true' : 'false');
+  const out = $('quality-out');
+  const info = quality.info();
+  out.textContent = quality.mode === 'auto' ? `Auto · ${info.label}` : info.label;
+  out.dataset.mode = quality.mode;
+  out.dataset.tier = quality.tier;
+  document.body.dataset.quality = quality.tier;
+}
+function applyQuality() {
+  resize();
+  fog.setQuality({ steps: quality.preset.fogSteps, clearPass: quality.preset.fogClear });
+  spray.setQuality({ emit: quality.preset.sprayEmit, stride: quality.preset.sprayStride });
+  rain.setQuality({ streaks: quality.preset.rainStreaks });
+  lens.setQuality({ rayScale: quality.preset.rayScale, sheet: quality.preset.lensSheet });
+  underwater.setQuality({ snowDensity: quality.preset.snow });
+  applyQualityUI();
+}
+/** Pick a graphics mode (low | medium | high | auto). Returns true when something changed. */
+function setQuality(mode, { announce = true } = {}) {
+  const changed = quality.setMode(mode);
+  if (changed && announce) notify(QUALITY_NOTES[quality.mode], 3200);
+  return changed;
+}
+for (const [mode, btn] of qualityBtns) btn.addEventListener('click', () => setQuality(mode));
+// bind fires onChange once straight away, so the tier's settings are applied before
+// the first frame (resize, fog steps, spray stride, rain streaks, shafts, snow).
+quality.bind({ onChange: applyQuality, onResize: () => resize() });
+
 // ---------------- Initial state ----------------
-onSun(); onSea(); onClarity(); resize();
+onSun(); onSea(); onClarity();
 applyWeatherUI(weather.mode);
 setSound(true, { unlock: false });
 setJoystick(0, 0, false);
@@ -657,6 +703,7 @@ const api = {
     })),
   }),
   setWeather, triggerLightning, setSound,
+  quality, getQuality: () => quality.info(), setQuality,
   toggleDive, exitDive, diveInput,
   getLens: () => ({
     active: lens.active, visible: lens.mesh.visible, rays: lens.rays, compositing: lens.compositing, under: lens.under, shaft: lens.shaft,
@@ -696,9 +743,13 @@ window.__riptide = api;
 
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = clamp((now - last) / 1000, 0.001, 0.05);
+  const rawDt = (now - last) / 1000;
+  const dt = clamp(rawDt, 0.001, 0.05);
   last = now;
   elapsed += dt;
+  // Unclamped frame time drives the graphics tier: sustained slow frames step Auto
+  // down (and adaptive tiers lower the render scale); comfortable ones step back up.
+  quality.tick(rawDt);
 
   weather.update(dt);
   // The ship carries on under the surface (drifting on the swell) but ignores the helm

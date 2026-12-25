@@ -36,10 +36,14 @@ export function createViewCuller() {
    *   sphere  THREE.Sphere, or a function returning one, in world space
    *   apply   (on) => void — show/hide the part's object (sets .visible)
    *   active  optional () => boolean — extra gate, e.g. only below the waterline
-   * The returned entry's `on` field is the part's current view state (true = in view).
+   *   gate    optional () => boolean — draw gate (graphics quality, above-water hiding):
+   *           when it returns false the part is still in view (`entry.on` stays true and
+   *           its simulation keeps running), it is just not drawn
+   * The returned entry's `on` field is the part's current view state (true = in view);
+   * `shown` is whether it is actually drawn this frame.
    */
-  function add({ name = '', kind = 'part', sphere, apply, active = null }) {
-    const e = { name, kind, sphere, apply, active, on: undefined };
+  function add({ name = '', kind = 'part', sphere, apply, active = null, gate = null }) {
+    const e = { name, kind, sphere, apply, active, gate, on: undefined, shown: undefined };
     entries.push(e);
     stats.parts = entries.length;
     return e;
@@ -61,9 +65,14 @@ export function createViewCuller() {
         if (on) woke++;
         else if (e.on !== undefined) slept++;
         e.on = on;
-        e.apply(on);
       }
-      if (on) visible++; else pending++;
+      // Drawn only when in view and not held back by the draw gate; apply runs on change.
+      const shown = on && (!e.gate || e.gate());
+      if (shown !== e.shown) {
+        e.shown = shown;
+        e.apply(shown);
+      }
+      if (shown) visible++; else pending++;
     }
     stats.visible = visible; stats.pending = pending;
     stats.woke = woke; stats.slept = slept;

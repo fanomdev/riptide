@@ -85,6 +85,11 @@ button { -webkit-tap-highlight-color: transparent; }
 /* Weather switch sits inside the same Conditions panel as the sea sliders. */
 .weather { padding-bottom: 13px; margin-bottom: 1px; border-bottom: 1px solid rgba(190, 230, 240, 0.11); }
 .weather .row { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: rgba(233, 246, 248, 0.86); margin-bottom: 8px; }
+/* Graphics tier switch sits between the weather block and the sea sliders. */
+.quality { margin-top: 12px; margin-bottom: 13px; }
+.quality .row { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: rgba(233, 246, 248, 0.86); margin-bottom: 8px; }
+.seg.seg-4 { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.seg.seg-4 .seg-btn { padding: 6px 1px; font-size: 10px; }
 .seg {
   display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; padding: 3px; border-radius: 10px;
   background: rgba(3, 14, 24, 0.55); border: 1px solid rgba(190, 230, 240, 0.12);
@@ -250,8 +255,12 @@ body.ui-hidden .ui-toggle { color: var(--aqua); }
   .conditions output { font-size: 8.5px; }
   .weather { padding-bottom: 8px; }
   .weather .row { margin-bottom: 5px; }
+  .quality { margin-top: 8px; margin-bottom: 8px; }
+  .quality .row { margin-bottom: 5px; }
   .seg { padding: 2px; gap: 2px; border-radius: 8px; }
   .seg-btn { padding: 5px 1px; font-size: 8.5px; border-radius: 6px; }
+  .seg.seg-4 { gap: 2px; }
+  .seg.seg-4 .seg-btn { padding: 5px 0; font-size: 8px; letter-spacing: 0; }
   .sound-btn { margin-top: 6px; padding: 4px 6px; font-size: 7.5px; border-radius: 7px; }
   .ui-toggle { top: 76px; left: 14px; font-size: 8px; padding: 5px 9px; }
   .fs-toggle { left: 102px; }

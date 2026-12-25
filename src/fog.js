@@ -95,7 +95,7 @@ const FOG_FRAG = /* glsl */ `
     float tEnd = min(tScene, 640.0);
     float tStart = 1.2;
     if (uDensity > 0.00001 && tEnd > tStart) {
-      const int STEPS = 12;
+      const int STEPS = FOG_STEPS;
       float dt = (tEnd - tStart) / float(STEPS);
       // Static per-pixel offset so the thick slices never band into rings.
       float jitter = hash12(gl_FragCoord.xy);
@@ -163,6 +163,8 @@ export function createFog() {
     depthTest: false,
     depthWrite: false,
     uniforms,
+    // March steps are a compile-time count (12 on High, fewer on lighter graphics tiers).
+    defines: { FOG_STEPS: 12 },
     vertexShader: QUAD_VERT,
     fragmentShader: FOG_FRAG,
   });
@@ -179,6 +181,9 @@ export function createFog() {
   let ready = false;
   let rtW = 0, rtH = 0;
   let strength = 1;          // 0..1 fade for underwater / lens transitions
+  let steps = 12;            // march steps compiled into the fog shader
+  let clearPass = true;      // whether thin clear-day haze uses the volume pass at all
+  let clearAir = true;       // weather is clear (no rain or storm in the target blend)
   const wind = new THREE.Vector2(0, 0);
 
   /** Blend the fog in with weather, sun, wind and lightning; returns its strength. */
@@ -187,6 +192,7 @@ export function createFog() {
     const rain = weather ? weather.rain || 0 : 0;
     const storm = weather ? weather.storm || 0 : 0;
     const target = FOG_CLEAR + rain * FOG_RAIN + storm * FOG_STORM;
+    clearAir = rain < 0.01 && storm < 0.01;
     density += (target - density) * (1 - Math.exp(-step * 1.1));
     wind.set(windX, windZ);
 
@@ -218,6 +224,7 @@ export function createFog() {
   /** True when the fog pass should replace the ordinary frame draw. */
   function shouldRender(lens, under) {
     if (!ready || density * strength < 0.00004) return false;
+    if (!clearPass && clearAir) return false;      // light graphics tiers skip clear-day haze
     if (under > 0.02) return false;
     if (lens && (lens.compositing || lens.rays || lens.mesh.visible)) return false;
     return true;
@@ -231,6 +238,11 @@ export function createFog() {
       rt.setSize(w, h);
       rtW = w; rtH = h;
     }
+    // Keep the renderer's frame statistics across both passes (world + composite), so
+    // renderer.info still reports the whole frame rather than just the final blit.
+    const autoReset = renderer.info.autoReset;
+    renderer.info.autoReset = false;
+    renderer.info.reset();
     renderer.setRenderTarget(rt);
     renderer.setClearColor(0x000000, 1);
     renderer.clear();
@@ -239,6 +251,17 @@ export function createFog() {
     renderer.setClearColor(0x000000, 1);
     renderer.clear();
     renderer.render(quadScene, orthoCam);
+    renderer.info.autoReset = autoReset;
+  }
+
+  /** Graphics tier: march steps in the fog shader and whether clear air runs the pass. */
+  function setQuality({ steps: s = steps, clearPass: c = clearPass } = {}) {
+    if (s !== steps) {
+      steps = s;
+      material.defines.FOG_STEPS = s;
+      material.needsUpdate = true;
+    }
+    clearPass = c;
   }
 
   /** Called by the frame loop before rendering: camera matrices + clock. */
@@ -258,6 +281,9 @@ export function createFog() {
     shouldRender,
     render,
     setFrame,
+    setQuality,
+    get steps() { return steps; },
+    get clearPass() { return clearPass; },
     get density() { return density * strength; },
     get strength() { return strength; },
     get active() { return density * strength >= 0.00004; },

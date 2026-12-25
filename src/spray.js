@@ -422,6 +422,11 @@ export class Spray {
     this._bowPrev = NaN;
     this._impact = 0;
     this.washForce = 0;    // strongest station force seen this frame
+    // Graphics tier: fraction of spray particles emitted (1 = full) and hull-station
+    // stride (2 = every other station, half the wash reads). Pools keep their full
+    // capacity; only what is thrown each frame is trimmed.
+    this.emitScale = 1;
+    this.stationStride = 1;
     this.washCount = 0;    // clusters emitted since load
     this.impact = 0;       // bow impact driving the wash (0..1)
     this.cloudCount = 0;   // plumes emitted since load
@@ -515,7 +520,8 @@ export class Spray {
   burst(x, y, z, impact = 5, size = 1) {
     const rand = Math.random;
     const power = clamp(0.35 + impact * 0.11, 0.3, 1.6) * (0.6 + 0.4 * Math.sqrt(size));
-    const plumes = Math.round(clamp(2 + impact * 0.7 * size, 2, 14));
+    const k = this.emitScale;
+    const plumes = Math.max(1, Math.round(clamp(2 + impact * 0.7 * size, 2, 14) * k));
     for (let i = 0; i < plumes; i++) {
       const a = rand() * Math.PI * 2, r = rand() * 0.6 * size;
       const vx = Math.cos(a) * (0.3 + rand() * 1.3) * power, vz = Math.sin(a) * (0.3 + rand() * 1.3) * power;
@@ -528,7 +534,7 @@ export class Spray {
         (0.55 + rand() * 0.95) * (0.8 + 0.5 * size), (0.34 + rand() * 0.5) * power, rand() * 2 - 1, 0.45 + rand() * 0.45
       );
     }
-    const drops = Math.round(clamp(14 + impact * 9 * size, 10, 110));
+    const drops = Math.max(3, Math.round(clamp(14 + impact * 9 * size, 10, 110) * k));
     for (let i = 0; i < drops; i++) {
       const a = rand() * Math.PI * 2, r = rand() * 0.5 * size;
       const sp = (0.5 + rand() * 1.6) * power;
@@ -550,7 +556,8 @@ export class Spray {
   curtain(cx, cy, cz, nx, nz, ax, az, width, power = 1) {
     const rand = Math.random;
     const p = clamp(power, 0.2, 4.4);
-    const plumes = Math.round(clamp(2 + width * 0.55 + p * 1.7, 3, 22));
+    const k = this.emitScale;
+    const plumes = Math.max(1, Math.round(clamp(2 + width * 0.55 + p * 1.7, 3, 22) * k));
     for (let i = 0; i < plumes; i++) {
       const s = (rand() - 0.5) * width;
       const out = (0.4 + rand() * 1.7) * (0.45 + p * 0.32);
@@ -563,7 +570,7 @@ export class Spray {
         (0.55 + rand() * 1.0) * (0.8 + p * 0.14), (0.34 + rand() * 0.5) * (0.55 + p * 0.2), rand() * 2 - 1, 0.45 + rand() * 0.45
       );
     }
-    const drops = Math.round(clamp(22 + width * 9 + p * 13, 16, 190));
+    const drops = Math.max(4, Math.round(clamp(22 + width * 9 + p * 13, 16, 190) * k));
     for (let i = 0; i < drops; i++) {
       const s = (rand() - 0.5) * width;
       const out = (0.6 + rand() * 2.4) * (0.45 + p * 0.3);
@@ -634,9 +641,12 @@ export class Spray {
     // Surface speed at the ship (the travelling face lifts the thrown spray with it).
     const surfaceSpeed = clamp((ship.waveAt(0, 0, simTime + 0.006, seaState) - ship.waveAt(0, 0, simTime - 0.006, seaState)) / 0.012, -6, 6);
     let peakForce = 0;
+    const emitK = this.emitScale;
+    const stride = Math.max(1, this.stationStride | 0);
 
     for (const side of [-1, 1]) {
       for (let j = 0; j < 14; j++) {
+        if (stride > 1 && j % stride !== 0) continue;
         const lz = BOW_Z + j * STATION_STEP;
         const aft = j > 11;
         // How much of the bow the station is: mirrors when she is making sternway.
@@ -672,7 +682,7 @@ export class Spray {
         const lift = 1 - 0.19 * side * crosswind + 0.073 * Math.sin(5.36 * simTime + side * 1.96 + j * 0.26);
         const jet = bow * smoothstep(0.34, 0.9, slam + 0.57 * impact) *
           (0.55 + 0.45 * Math.cos(8.12 * simTime + 1.8 * j + side * 1.06));
-        const clusters = Math.floor(dt * (9 + 42 * event) * (0.55 + 0.45 * bow) + rand());
+        const clusters = Math.floor((dt * (9 + 42 * event) * (0.55 + 0.45 * bow) + rand()) * emitK);
         for (let k = 0; k < clusters; k++) {
           this.washCount++;
           const outboard = 0.12 + rand() * 0.36;
@@ -700,7 +710,7 @@ export class Spray {
           );
 
           // 2) The clump's body: droplets riding out with the puff.
-          const parcel = 3 + Math.floor(rand() * 4 + event * 4);
+          const parcel = Math.max(1, Math.round((3 + Math.floor(rand() * 4 + event * 4)) * emitK));
           for (let i = 0; i < parcel; i++) {
             this._drop(
               x + (rand() - 0.5) * 0.35, h + rand() * 0.22, z + (rand() - 0.5) * 0.35, birth,
@@ -718,7 +728,7 @@ export class Spray {
               x, h - 0.12, z, birth, vx * 0.9, vy + surfaceSpeed, vz * 0.94, life * 1.15, size * 1.2,
               0.44 * jet, rand() - 0.77, 0.48
             );
-            const flights = Math.floor(56 * jet);
+            const flights = Math.floor(56 * jet * emitK);
             for (let i = 0; i < flights; i++) {
               const s = 0.75 + rand() * 0.46;
               this._drop(
@@ -730,7 +740,7 @@ export class Spray {
           }
 
           // 4) Loose fine droplets thrown through and around the burst.
-          const drops = Math.floor(3 + event * 14 + rand() * 2);
+          const drops = Math.floor((3 + event * 14 + rand() * 2) * emitK);
           for (let i = 0; i < drops; i++) {
             const a = rand(), f = 0.34 + rand() * 0.94;
             this._drop(
@@ -766,6 +776,16 @@ export class Spray {
     this.plumes.flush();
     this.puffs.flush();
     this.drops.flush();
+  }
+
+  /**
+   * Graphics tier: scale how much spray is thrown (emit) and thin the hull stations
+   * (stride 2 reads every other station). Pool capacities and the live tally pool are
+   * untouched; existing particles simply live out their flight.
+   */
+  setQuality({ emit = this.emitScale, stride = this.stationStride } = {}) {
+    this.emitScale = clamp(emit, 0.1, 1);
+    this.stationStride = Math.max(1, stride | 0);
   }
 
   /** The ship whose hull height shades the spray (set from the frame loop). */

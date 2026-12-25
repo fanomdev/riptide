@@ -88,6 +88,8 @@ export function createUnderwater({ scene, camera, ocean, sky, rain = null, spray
     state,
     snow,
     update,
+    /** Graphics tier passes its particle density through to the marine snow. */
+    setQuality({ snowDensity = 1 } = {}) { snow.setQuality({ snow: snowDensity }); },
     get immersion() { return state.immersion; },
     get submerged() { return state.submerged; },
     get depth() { return state.depth; },
