@@ -18,6 +18,7 @@
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SEABED_Y } from './waves.js';
+import { view } from './viewCull.js';
 
 const CELL = 18;               // metres per reef cell
 const GRID = 13;               // cells across the window
@@ -550,6 +551,8 @@ export function createReef(scene) {
       buckets.push(b);
       type.buckets.push(b);
       group.add(mesh);
+      // Each reef bucket is a view part: only buckets the camera can see are drawn.
+      view.add({ name: mesh.name, kind: 'reef', sphere: () => mesh.boundingSphere, apply: (on) => { mesh.visible = on; } });
     }
     T[type.key] = type;
     if (type.weight > 0) { weightTotal += type.weight; type.w0 = weightTotal - type.weight; }

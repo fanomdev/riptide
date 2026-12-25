@@ -13,8 +13,11 @@ import { createDive } from './dive.js';
 import { createUnderwater } from './underwater.js';
 import { createLightUniforms } from './underwater/light.js';
 import { createCameraLens } from './cameraLens.js';
+import { createFog } from './fog.js';
+import { view } from './viewCull.js';
 import { Ship } from './ship.js';
 import { Spray } from './spray.js';
+import { BASE_WIND_ANGLE } from './waves.js';
 import { Weather, WEATHER_PRESETS, WEATHER_MODES } from './weather.js';
 import { Rain } from './rain.js';
 import { Lightning } from './lightning.js';
@@ -78,6 +81,8 @@ const underwater = createUnderwater({ scene, camera, ocean, sky, rain, spray });
 // Screen-space water lens: sun shafts through the water while under, and a sheet of water
 // sliding off the screen when the eye breaks the surface (see cameraLens.js).
 const lens = createCameraLens({ scene, camera, underwater, audio, sky, ocean, light: underwaterLight });
+// Sea fog volume over the surface: height mist with drifting banks, lit by sun and lightning.
+const fog = createFog();
 
 // Audio can only start after a user gesture; every click, tap or key press unlocks it.
 const unlockAudio = () => audio.unlock();
@@ -640,8 +645,8 @@ let frameCount = 0;
 
 const api = {
   ready: false, frameCount: 0, renderer, scene, camera, sky, ocean, ripple, ship, seabed, kelp, reef, seaLife, spray, orbit, deckLook, state,
-  weather, rain, lightning, audio, dive, underwater, lens, underwaterLight,
-  churn, islands,
+  weather, rain, lightning, audio, dive, underwater, lens, fog, underwaterLight,
+  churn, islands, viewCull: view,
   landHeightAt: (x, z) => landHeightAt(islands, x, z),
   keepOffshore: (s) => keepShipOffshore(islands, s),
   getIslands: () => ({
@@ -675,6 +680,7 @@ const api = {
     mode: weather.mode, label: weather.label, target: { ...weather.target },
     rain: weather.rain, storm: weather.storm, overcast: weather.overcast,
     dark: weather.dark, lightning: weather.lightning, flash: lightning.flash, auto: lightning.active,
+    fog: fog.density, fogHeight: fog.height,
   }),
   getSun: () => sky.sunControl,
   setSun: (v) => { sunInput.value = String(v); onSun(); sky.setSunControl(v, true); },
@@ -708,6 +714,9 @@ function frame(now) {
   // Keep the live ripple window centred on the ship so it can sail anywhere.
   ripple.recenter(ship.baseX, ship.baseZ);
   updateCamera(dt);
+  // View culling: rebuild the camera's view volume once and let every registered part
+  // of the world wake if it is on screen or go to pending (hidden, not simulated) if not.
+  view.update(camera);
   renderer.getDrawingBufferSize(_bufSize);
   underwater.update(dt, ocean.time, _bufSize.y);
   lens.update(dt, ocean.time);
@@ -719,18 +728,31 @@ function frame(now) {
   rain.update(dt, camera, weather, ripple, { x: ship.baseX, z: ship.baseZ, r: 5.6 }, lightning.flash, lightning.flashColor);
   sky.update(elapsed, camera, dt);
   ripple.update(dt);
+  spray.setWind(Math.cos(BASE_WIND_ANGLE) * weather.wind, Math.sin(BASE_WIND_ANGLE) * weather.wind);
+  spray.setFlash(lightning.flash);
+  spray.setShip(ship);
   spray.update(dt, (x, z) => ocean.heightAt(x, z));
   scene.background.copy(sky.horizon).multiplyScalar(0.82 + lightning.flash * 0.25);
   // V wake streaming off the stern quarters while she makes way forward.
   ocean.setWake(ship.baseX, ship.baseZ, -Math.sin(ship.yaw), -Math.cos(ship.yaw), ship.wakeStrength, dt);
   ocean.update(dt, camera, sky, state.seaState, [rain.lines, lightning.mesh], weather, lightning);
-  seabed.update(ocean.time, sky, camera);
+  seabed.update(ocean.time, sky, camera, ocean.uniforms.uUnder.value);
   kelp.update(dt, ocean.time, sky, camera, ocean.uniforms.uGain.value, ocean.uniforms.uUnder.value);
   reef.update(dt, ocean.time, sky, camera, ocean.uniforms.uUnder.value, _bufSize.y);
   seaLife.update(dt, ocean.time, sky, camera, ocean.uniforms.uUnder.value);
 
   // Scene, sun shafts and, while water is on the glass, the water-on-lens composite.
-  lens.renderFrame(renderer, scene, camera);
+  // Above the surface the sea fog volume takes the frame instead: the world is drawn
+  // once into its target and composited back through the marched mist.
+  const underNow = ocean.uniforms.uUnder.value;
+  const windX = Math.cos(BASE_WIND_ANGLE) * weather.wind, windZ = Math.sin(BASE_WIND_ANGLE) * weather.wind;
+  fog.update(dt, camera, sky, weather, windX, windZ, underNow);
+  if (fog.shouldRender(lens, underNow)) {
+    fog.setFrame(camera, elapsed);
+    fog.render(renderer, scene, camera);
+  } else {
+    lens.renderFrame(renderer, scene, camera);
+  }
 
   frameCount++;
   api.frameCount = frameCount;

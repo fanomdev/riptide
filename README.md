@@ -90,10 +90,15 @@ wales, an ochre gun strake, a cream boot-top and a copper-sheathed bottom).
 - **Turning.** The helm eases in and out rather than snapping to full turn rate, and the hull
   heels outward into the turn (more the faster she is going), bow lifting slightly; the chase
   camera trails the new heading a little before catching up.
-- **Wave splash.** Going over a swell, the bow comes down faster than the water beneath it; a slam
-  throws a fan of spray off the bow and overlapping curtains of water off both sides of the forward
-  hull (up to 1800 live droplets and mist puffs) scaled by how hard the bow lands and how fast
-  the ship is going.
+- **Wave splash.** Water is read at 28 stations along both sides of the hull every frame and
+  compared with the hull's own height there. When a swell climbs quickly into the ship, or the bow
+  drives down into a wave, that station throws water outward and upward: small clusters of mist
+  puffs that billow and drift off downwind, sheets pressed up over the bow wash while she is under
+  way, and fans of fine droplets that arc back into the sea. Going over a big swell the bow also
+  comes down faster than the water beneath it; a slam adds a fan of spray off the bow and
+  overlapping curtains of water down both sides of the forward hull, scaled by how hard the bow
+  lands and how fast the ship is going. All of it shares one pool of up to 1800 live droplets and
+  mist puffs.
 - **Open map.** There is no boundary: the ship can sail anywhere. The ripple field window
   recentres on the ship, and the ocean mesh, its planar reflection and the seabed follow the
   camera, so detail stays with you across the whole sea. The ocean disc reaches 45 km around the
@@ -245,13 +250,16 @@ system blends smoothly between them over a couple of seconds (`src/weather.js`).
   adds a layer of tiny procedural raindrop crowns on top.
 - **Thunderstorm** — dark, heavy cloud deck, no sun disc, darker water, more rain and the
   strongest wind, so the sails fill and flutter the most. Lightning strikes automatically
-  **every 20 seconds** (`src/lightning.js`): the countdown arms when the storm becomes active, and
-  each strike is a procedural forked bolt ribbon placed in front of the camera with a four-pulse
-  flicker (bright leader, dim beat, strong return stroke, low afterglow). The flash is shared with
-  the sky/cloud shader, the ocean shader (glitter, sheen, foam and reflected sky) and the seabed,
-  and a cold directional light briefly lights the ship and the sea, so the whole scene lights up
-  like a real strike. `L` still fires a manual strike in any weather and does not disturb the
-  automatic timer.
+  **every 20 seconds** (`src/lightning.js`): the countdown arms when the storm becomes active.
+  Each strike grows a fresh fractal channel placed just off the camera's view direction: a main
+  bolt that forks again and again as it falls into the sea, plus two crown branches spreading up
+  and out from the cloud base. The channel is drawn as soft additive glow ribbons around a tight
+  hot core. Its light follows a leader → blinding return stroke → softer echo flicker, and every so
+  often a bolt lands much closer and heavier, towering overhead and holding a longer, far
+  stronger flash. The flash is shared with the sky/cloud shader, the ocean shader (glitter, sheen,
+  foam and reflected sky) and the seabed, and a cold directional light briefly lights the ship and
+  the sea from the bolt's side of the sky, so the whole scene lights up like a real strike. `L`
+  still fires a manual strike in any weather and does not disturb the automatic timer.
 
 Sound mixes bundled water recordings with a WebAudio synth (`src/audio.js`). The recordings in
 `public/sounds/` play as looping layers through a short equal-gain crossfade, so swells breathe
@@ -300,13 +308,13 @@ src/ship.js           procedural tall ship: hull, rigging, animated sails, wheel
 src/ripples.js        leapfrog finite-difference interactive wave field
 src/weather.js        Clear / Rain / Thunderstorm blend state
 src/rain.js           GPU rain streaks + CPU raindrop impacts into the ripple field
-src/lightning.js      procedural bolt ribbons, flicker envelope, 20 s automatic strikes, thunder queue
+src/lightning.js      fractal forked discharge channel, glow-ribbon shader, leader/return-stroke/echo envelope, close heavy strikes, 20 s automatic strikes, thunder queue
 src/audio.js          WebAudio sea/rain/wind bed (bundled water recordings + synth layers), underwater low-pass/bubble mix, splash one-shots, synthesised reverbed thunder
 public/sounds/        bundled water recordings (swell, wash, whoosh, hull lap, bubbles, rain, droplets, splashes)
 public/models/        bundled kelp plant model, its two simplified distance levels, and the baked island height fields
 tools/island-generator.html  offline generator for the island height fields (island noise, run through the dev server)
 public/basis/         KTX2 texture decoder used by the kelp model's compressed textures
-src/spray.js          splash droplets, spray curtains and mist
+src/spray.js          hull-station wave wash, splash droplets, spray curtains and mist
 src/objects.js        unused procedural prop catalogue (kept from the earlier floating-object version)
 src/physics.js        unused rigid-body buoyancy solver (kept from the earlier floating-object version)
 tests/smoke.mjs       headless browser checks (camera, sailing, sails, V wake, wheel, open map, kelp placement/LOD/sway/shading, wave splash, wave slider, joystick, ripples, weather, lightning timing, layered sound + loaded recordings, dive + underwater immersion, sun-shaft lens + surfacing water sheet + underwater audio, islands, wind sails, mobile layout)

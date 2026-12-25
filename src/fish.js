@@ -2,11 +2,12 @@
  * Sea life in the water column: schools of small fish, colourful reef fish, a few bigger
  * gliding fish, and drifting jellyfish.
  *
- * Every kind is one shared fish geometry drawn as a single InstancedMesh. A school is an
- * ellipsoid cloud of fish that swims around a slowly wandering centre which keeps near
- * the camera, so there is always life around the diver; each fish circles inside the
- * cloud at its own rate and bobs on its own rhythm, so the school wheels and shifts like
- * a real shoal. Heading and pitch come from each fish's recent movement, and its tail
+ * Each school is its own InstancedMesh on a shared kind of fish geometry, bounding-sphere
+ * culled against the camera frustum: a school behind or outside the view is neither
+ * animated nor drawn. A school is an ellipsoid cloud of fish that swims around a slowly
+ * wandering centre which keeps near the camera, so there is always life around the diver;
+ * each fish circles inside the cloud at its own rate and bobs on its own rhythm, so the
+ * school wheels and shifts like a real shoal. Heading and pitch come from each fish's recent movement, and its tail
  * beats in the vertex stage from the shared clock.
  *
  * Everything is ordinary scene geometry with fog-aware materials and is only visible
@@ -17,6 +18,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { SEABED_Y } from './waves.js';
 import { clamp, damp } from './math.js';
+import { view } from './viewCull.js';
 import { LIGHT_GLSL, FISH_KEY_BASE, FISH_KEY_SHAFT } from './underwater/light.js';
 
 function rng(seed) {
@@ -290,22 +292,17 @@ export function createFish(scene, light = null) {
   const shared = { uFishTime: { value: 0 }, uJellyTime: { value: 0 }, light: fishLight };
   const rnd = rng(48271);
 
-  // ---- fish buckets: one geometry and one InstancedMesh per kind ----
+  // ---- fish kinds: one geometry per kind; every school gets its own InstancedMesh ----
   const fishMat = wiggleFish(new THREE.MeshStandardMaterial({
     vertexColors: true, roughness: 0.38, metalness: 0.22, side: THREE.DoubleSide, color: new THREE.Color('#e9f2f5'),
   }), shared, 'pbr');
   const buckets = {};
   for (const kind of ['slim', 'reef', 'big']) {
     const geo = buildFish(kind);
-    const fishA = new Float32Array(KIND_CAP[kind] * 2);
-    geo.setAttribute('aFish', new THREE.InstancedBufferAttribute(fishA, 2));
-    const mesh = new THREE.InstancedMesh(geo, fishMat, KIND_CAP[kind]);
-    mesh.name = `fish-${kind}`;
-    mesh.count = 0;
-    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-    mesh.frustumCulled = false;
-    group.add(mesh);
-    buckets[kind] = { kind, mesh, geo, fishA, used: 0, tris: (geo.index ? geo.index.count : geo.attributes.position.count) / 3 };
+    buckets[kind] = {
+      kind, geo, used: 0, meshes: [],
+      tris: (geo.index ? geo.index.count : geo.attributes.position.count) / 3,
+    };
   }
 
   // ---- jellyfish bucket ----
@@ -321,7 +318,8 @@ export function createFish(scene, light = null) {
   jellies.name = 'jellyfish';
   jellies.count = 0;
   jellies.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-  jellies.frustumCulled = false;
+  jellies.frustumCulled = true;
+  jellies.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 60);
   jellies.renderOrder = 2;
   group.add(jellies);
 
@@ -332,10 +330,24 @@ export function createFish(scene, light = null) {
 
   function addSchool(kind, count, cfg) {
     const b = buckets[kind];
+    // One instanced draw per school so the frustum can cull it whole.
+    const geo = b.geo.clone();
+    const fishA = new Float32Array(count * 2);
+    geo.setAttribute('aFish', new THREE.InstancedBufferAttribute(fishA, 2));
+    const mesh = new THREE.InstancedMesh(geo, fishMat, count);
+    mesh.name = `fish-${kind}-${schools.length}`;
+    mesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    mesh.frustumCulled = true;
+    mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1);
+    mesh.count = 0;
+    group.add(mesh);
+    // The school's own world-space sphere drives its view state (see viewCull.js).
+    const sphere = new THREE.Sphere(new THREE.Vector3(), 0);
     const s = {
-      kind, count, bucket: b, cols: cfg.cols, cx: 0, cy: -18, cz: 0, ready: false,
+      kind, count, bucket: b, mesh, geo, fishA, cols: cfg.cols, cx: 0, cy: -18, cz: 0, ready: false,
       ox: cfg.ox, oz: cfg.oz, dy: cfg.dy, phase: rnd() * 6.28,
       radius: cfg.radius, sw: cfg.sw || 0.16, depth: cfg.depth || 4,
+      fish: [], reach: Math.hypot(cfg.radius[0], cfg.radius[1], cfg.radius[2]) + 1.3, sphere,
     };
     for (let i = 0; i < count; i++) {
       // even scatter inside a squashed ellipsoid
@@ -345,20 +357,28 @@ export function createFish(scene, light = null) {
       const ox = Math.sin(c) * Math.cos(a) * s.radius[0] * r;
       const oy = Math.cos(c) * s.radius[1] * r;
       const oz = Math.sin(c) * Math.sin(a) * s.radius[2] * r;
-      const slot = b.used++;
+      const slot = i;
       const col = s.cols[Math.floor(rnd() * s.cols.length) % s.cols.length];
-      b.mesh.setColorAt(slot, new THREE.Color(col));
-      b.fishA[slot * 2] = rnd() * 6.28;
-      b.fishA[slot * 2 + 1] = 9.0 + rnd() * 5.0;           // tail-beat rate (rad/s)
-      fish.push({
+      mesh.setColorAt(slot, new THREE.Color(col));
+      fishA[slot * 2] = rnd() * 6.28;
+      fishA[slot * 2 + 1] = 9.0 + rnd() * 5.0;           // tail-beat rate (rad/s)
+      const rec = {
         school: s, slot, ox, oy, oz,
         size: cfg.size[0] + rnd() * (cfg.size[1] - cfg.size[0]),
         orbit: 0.55 + rnd() * 0.55, phase: rnd() * 6.28, bob: 0.20 + rnd() * 0.35, bobW: 1.1 + rnd() * 1.4,
         bx: (rnd() - 0.5) * 0.5, bz: (rnd() - 0.5) * 0.5,
         px: 0, py: 0, pz: 0, first: true, yaw: 0, pitch: 0,
-      });
+      };
+      s.fish.push(rec);
+      fish.push(rec);
     }
+    b.used += count;
+    b.meshes.push(mesh);
+    mesh.count = count;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    fishA.needsUpdate = true;
     schools.push(s);
+    view.add({ name: mesh.name, kind: 'school', sphere, active: () => underNow > 0.02, apply: (on) => { mesh.visible = on; } });
     return s;
   }
 
@@ -402,17 +422,23 @@ export function createFish(scene, light = null) {
       + buckets.big.used * buckets.big.tris + jelly.length * (jellyGeo.index ? jellyGeo.index.count : jellyGeo.attributes.position.count) / 3),
   };
 
-  // Instances are written every frame, so the instance colours and fish attributes are
-  // uploaded once here and the buckets are ready to draw.
+  // Instance colours and fish attributes are uploaded once here; positions are written
+  // every frame for whichever schools the camera can see.
   for (const k of Object.keys(buckets)) {
-    const b = buckets[k];
-    b.mesh.count = b.used;
-    b.mesh.instanceMatrix.needsUpdate = true;
-    if (b.mesh.instanceColor) b.mesh.instanceColor.needsUpdate = true;
-    b.geo.attributes.aFish.needsUpdate = true;
-    b.geo.computeBoundingSphere();
+    for (const mesh of buckets[k].meshes) {
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.geometry.computeBoundingSphere();
+    }
   }
   jellyGeo.attributes.aJelly.needsUpdate = true;
+
+  // The view culler (viewCull.js) builds this frame's frustum; sea life only lives
+  // below the waterline, so the schools and jelly drift wait in pending above it.
+  let underNow = 0;
+  view.add({
+    name: 'jellyfish', kind: 'jellies', sphere: jellies.boundingSphere,
+    active: () => underNow > 0.02, apply: (on) => { jellies.visible = on; },
+  });
 
   const dummy = new THREE.Object3D();
   const v0 = new THREE.Vector3(), v1 = new THREE.Vector3();
@@ -437,6 +463,7 @@ export function createFish(scene, light = null) {
   function update(dt, time, sky, camera, under = 0) {
     shared.uFishTime.value = time;
     shared.uJellyTime.value = time;
+    underNow = under;
     group.visible = under > 0.02;            // sea life belongs to the water only
     if (!group.visible || !camera) return;
     const step = Math.min(Math.max(dt, 0), 0.05);
@@ -461,33 +488,41 @@ export function createFish(scene, light = null) {
       s.cz = damp(s.cz, tz, rate, step);
     }
 
-    // ---- write every fish ----
+    // ---- publish each school's sphere, then write only the schools the camera can see.
+    // The view culler already owns each school's show/hide state; a school whose centre
+    // has just drifted into view is picked up here and woken by the culler next frame.
     const h = 0.07;
-    for (const f of fish) {
-      fishPos(f, time, v0);
-      fishPos(f, time - h, v1);
-      const dx = (v0.x - v1.x) / h, dy = (v0.y - v1.y) / h, dz = (v0.z - v1.z) / h;
-      const hs = Math.hypot(dx, dz);
-      // soft heading: ease toward the direction of travel so turns are smooth, not jerky
-      if (hs > 0.05) {
-        const raw = Math.atan2(-dz, dx);
-        if (f.first) f.yaw = raw;
-        let d = raw - f.yaw;
-        while (d > Math.PI) d -= Math.PI * 2;
-        while (d < -Math.PI) d += Math.PI * 2;
-        f.yaw += d * Math.min(1, step * 7.0);
-      }
-      const pitchRaw = Math.atan2(dy, Math.max(hs, 0.05)) * 0.75;
-      f.pitch = damp(f.pitch, clamp(pitchRaw, -0.5, 0.5), 5.0, step);
-      f.first = false;
+    for (const s of schools) {
+      s.sphere.center.set(s.cx, s.cy, s.cz);
+      s.sphere.radius = s.reach;
+      s.mesh.boundingSphere.copy(s.sphere);
+      if (!s.mesh.visible) continue;
+      for (const f of s.fish) {
+        fishPos(f, time, v0);
+        fishPos(f, time - h, v1);
+        const dx = (v0.x - v1.x) / h, dy = (v0.y - v1.y) / h, dz = (v0.z - v1.z) / h;
+        const hs = Math.hypot(dx, dz);
+        // soft heading: ease toward the direction of travel so turns are smooth, not jerky
+        if (hs > 0.05) {
+          const raw = Math.atan2(-dz, dx);
+          if (f.first) f.yaw = raw;
+          let d = raw - f.yaw;
+          while (d > Math.PI) d -= Math.PI * 2;
+          while (d < -Math.PI) d += Math.PI * 2;
+          f.yaw += d * Math.min(1, step * 7.0);
+        }
+        const pitchRaw = Math.atan2(dy, Math.max(hs, 0.05)) * 0.75;
+        f.pitch = damp(f.pitch, clamp(pitchRaw, -0.5, 0.5), 5.0, step);
+        f.first = false;
 
-      dummy.position.set(v0.x, v0.y, v0.z);
-      dummy.rotation.set(0, f.yaw, f.pitch, 'YZX');
-      dummy.scale.setScalar(f.size);
-      dummy.updateMatrix();
-      f.school.bucket.mesh.setMatrixAt(f.slot, dummy.matrix);
+        dummy.position.set(v0.x, v0.y, v0.z);
+        dummy.rotation.set(0, f.yaw, f.pitch, 'YZX');
+        dummy.scale.setScalar(f.size);
+        dummy.updateMatrix();
+        s.mesh.setMatrixAt(f.slot, dummy.matrix);
+      }
+      s.mesh.instanceMatrix.needsUpdate = true;
     }
-    for (const k of Object.keys(buckets)) buckets[k].mesh.instanceMatrix.needsUpdate = true;
 
     // ---- jellyfish drift slowly around and lean into their stroke ----
     for (const j of jelly) {
@@ -505,6 +540,7 @@ export function createFish(scene, light = null) {
       jellies.setMatrixAt(j.slot, dummy.matrix);
     }
     jellies.instanceMatrix.needsUpdate = true;
+    jellies.boundingSphere.center.set(cam.x, cam.y - 4, cam.z);
   }
 
   return {
@@ -514,7 +550,7 @@ export function createFish(scene, light = null) {
     schools,
     jellies,
     stats,
-    meshes: [...Object.values(buckets).map((b) => b.mesh), jellies],
+    meshes: [...Object.values(buckets).flatMap((b) => b.meshes), jellies],
     update,
     get visible() { return group.visible; },
   };

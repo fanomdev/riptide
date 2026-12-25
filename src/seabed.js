@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { SEABED_FRAG, SEABED_VERT } from './shaders/seabed.js';
 import { SEABED_Y } from './waves.js';
+import { view } from './viewCull.js';
 
 /**
  * Deep seabed. There are no rocks or shallows: the floor sits far below the surface
@@ -37,11 +38,24 @@ export function createSeabed(scene, light = null) {
   floor.name = 'seabed';
   scene.add(floor);
 
+  // The floor is a part of the world like any other: it is only shown while the camera
+  // is under water and looking across it.
+  let underNow = 0;
+  const floorSphere = new THREE.Sphere(new THREE.Vector3(0, SEABED_Y, 0), 3600);
+  view.add({ name: 'seabed', kind: 'seabed', sphere: floorSphere, active: () => underNow > 0.02, apply: (on) => { floor.visible = on; } });
+
   return {
     mesh: floor,
     rocks: null,
-    update(time, sky, camera = null) {
-      if (camera) floor.position.set(camera.position.x, SEABED_Y, camera.position.z);
+    update(time, sky, camera = null, under = 1) {
+      // The floor only exists beneath the surface; from the air the ocean hides it.
+      // The view culler turns it back on when the camera goes under and faces it.
+      underNow = under;
+      if (under <= 0.02) floor.visible = false;
+      if (camera) {
+        floor.position.set(camera.position.x, SEABED_Y, camera.position.z);
+        floorSphere.center.set(camera.position.x, SEABED_Y, camera.position.z);
+      }
       uniforms.uTime.value = time;
       uniforms.uSunDir.value.copy(sky.sunDir);
       uniforms.uSunColor.value.copy(sky.sunColor);

@@ -9,6 +9,7 @@
  * lit by the scene's own sun and fog.
  */
 import * as THREE from 'three';
+import { view } from './viewCull.js';
 
 const DATA_URL = `${import.meta.env.BASE_URL}models/island-seeds.json`;
 
@@ -186,7 +187,8 @@ function makeIslandMesh(field, spot, mat) {
   mesh.name = `island-${seed}`;
   mesh.position.set(spot.x, 0, spot.z);
   mesh.rotation.y = spot.yaw;
-  mesh.frustumCulled = false;
+  // Bounding sphere from the baked field lets the renderer skip islands outside the view.
+  mesh.frustumCulled = true;
   mesh.matrixAutoUpdate = false;
   mesh.updateMatrix();
   return { mesh, shoreRadius, coast };
@@ -243,6 +245,17 @@ export async function createIslands(scene) {
   scene.add(group);
   info.group = group;
   info.ready = true;
+  // Each island is its own part of the view: only the ones on screen are drawn, the
+  // rest wait in pending until the camera turns toward them.
+  const _up = new THREE.Vector3(0, 1, 0);
+  for (const isl of info.list) {
+    const bs = isl.mesh.geometry.boundingSphere;
+    const sphere = new THREE.Sphere(
+      bs ? bs.center.clone().applyAxisAngle(_up, isl.yaw).add(isl.mesh.position) : new THREE.Vector3(isl.x, 0, isl.z),
+      bs ? bs.radius * 1.08 : isl.peak
+    );
+    view.add({ name: isl.mesh.name, kind: 'island', sphere, apply: (on) => { isl.mesh.visible = on; } });
+  }
   return info;
 }
 

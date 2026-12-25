@@ -1165,6 +1165,9 @@ export class Ship {
           this._emitSplash(spray, power);
         }
       }
+      // Hull wash: water climbing into the hull along both sides throws spray,
+      // sheets and fine drops straight out from the station the wave hits.
+      spray.hullWash(dt, this, simTime, seaState);
     }
 
     // Violent seas throw loose spray off tall crests around the ship.

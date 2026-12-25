@@ -405,7 +405,10 @@ export const OCEAN_FRAG = /* glsl */ `
     spec += uSunColor * vec3(1.0, 0.74, 0.46) * towardSun * (0.10 + 0.28 * pow(ndh, 14.0)) * uSunIntensity * sunUp * 0.07;
 
     // ---- Water body ----
-    float depthMix = smoothstep(-0.6, 1.0, surf.y) * 0.30 + 0.48 + (uClarity - 0.58) * 0.50;
+    // Close to the camera the body leans to deep blue: a thick column of water under
+    // the hull rather than a shallow window onto the bottom.
+    float depthMix = (smoothstep(-0.6, 1.0, surf.y) * 0.30 + 0.48 + (uClarity - 0.58) * 0.50) *
+      mix(0.60, 1.0, smoothstep(8.0, 70.0, dist));
     vec3 body = mix(uDeepColor, uShallowColor, depthMix) * mix(1.0, 0.52, uStorm);
     float backlit = pow(max(dot(-V, L), 0.0), 4.0) * (1.0 - uStorm * 0.9);
     body += uShallowColor * vec3(0.25, 0.75, 0.8) * backlit * 0.30 * (0.25 + 0.75 * uGain);
@@ -475,13 +478,13 @@ export const OCEAN_FRAG = /* glsl */ `
     // Foam is the first thing to light up when lightning flashes.
     foamLit += uFlashColor * uFlash * (0.55 + 0.75 * pow(max(dot(reflect(-V, n), LF), 0.0), 3.0));
 
-    // ---- Optical blend: clear near water lets the kelp forest show through ----
-    // Close to the camera the sea is clear enough to make out the kelp swaying on the
-    // seabed; it thickens with distance and grazing angles into the opaque deep-blue
-    // horizon, so the open sea still reads as deep water. The Clarity slider both tints
-    // the body colour (murky deep blue → bright turquoise) and clears the near water.
-    float nearClear = 1.0 - smoothstep(40.0, 140.0, dist);
-    float baseOpacity = mix(0.995, 0.60 + 0.12 * uClarity, nearClear);
+    // ---- Optical blend: the sea is deep water, not a window ----
+    // Even beside the hull the surface is almost solid, so the kelp and reef below are
+    // only a faint shadow deep in the water; it thickens to fully opaque with distance
+    // and grazing angles. The Clarity slider both tints the body colour (murky deep
+    // blue → bright turquoise) and lets a touch more of the near water through.
+    float nearClear = 1.0 - smoothstep(25.0, 90.0, dist);
+    float baseOpacity = mix(1.0, 0.93 + 0.055 * uClarity, nearClear);
     float grazing = smoothstep(0.06, 0.62, F) * smoothstep(10.0, 70.0, dist);
     float opacity = mix(baseOpacity, 0.995, grazing);
     opacity = mix(opacity, 1.0, smoothstep(90.0, 240.0, dist));

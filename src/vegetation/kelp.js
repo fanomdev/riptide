@@ -19,6 +19,7 @@
 import * as THREE from 'three';
 import { SEABED_Y, ambientWaveAt } from '../waves.js';
 import { loadKelpModel, KELP_MODEL_HEIGHT } from './kelpModel.js';
+import { view } from '../viewCull.js';
 
 const GRID = 18;             // GRID x GRID cells around the camera ((18 - 1) * 13 = 221 m of forest)
 const CELL = 13;             // metres per cell
@@ -275,6 +276,9 @@ export function createKelp(scene, renderer = null) {
       mesh.matrixAutoUpdate = false;
       b.mesh = mesh;
       group.add(mesh);
+      // Each patch of forest is its own view part: off-screen patches are hidden (and
+      // their sway skipped in update) until the camera looks their way again.
+      view.add({ name: b.name, kind: 'kelp', sphere: b.sphere, apply: (on) => { mesh.visible = on; } });
     }
     ready = true;
     stats.ready = true;
@@ -340,10 +344,14 @@ export function createKelp(scene, renderer = null) {
       // ---- Spring sway driven by the shared swell field ----
       const step = Math.min(Math.max(dt, 0), 0.05);
       const damp = 0.34;       // damping ratio: a crest shoves the plant, it swings through and settles
-      let bendSum = 0, bendMax = 0;
+      let bendSum = 0, bendMax = 0, awake = 0;
       for (let i = 0; i < livePlants; i++) {
         const p = plants[i];
         if (!p.active) continue;
+        // Pending patches (outside the camera's view) keep their last pose and cost nothing.
+        const pb = p.bucket;
+        if (!pb.mesh || !pb.mesh.visible) continue;
+        awake++;
         // The plant's holdfast rides the passing swell: its slope and the rise and fall of
         // the surface are the drive, so the fronds lean with every crest that rolls over.
         const wv = ambientWaveAt(p.x, p.z, time, gain);
@@ -375,11 +383,11 @@ export function createKelp(scene, renderer = null) {
         bendSum += mag;
         if (mag > bendMax) bendMax = mag;
       }
-      stats.bendMean = stats.active ? bendSum / stats.active : 0;
+      stats.bendMean = awake ? bendSum / awake : 0;
       stats.bendMax = bendMax;
       stats.tipsMax = maxTop + 1.2;   // headroom for the wave lift term at the tips
       stats.tipsMin = SEABED_Y;
-      for (const b of buckets) if (b.mesh && b.used) b.bendAttr.needsUpdate = true;
+      for (const b of buckets) if (b.mesh && b.used && b.mesh.visible) b.bendAttr.needsUpdate = true;
     },
   };
 }
