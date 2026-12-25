@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { OCEAN_VERT, OCEAN_FRAG } from './shaders/ocean.js';
 import { ambientHeight, seaAmplitude } from './waves.js';
 import { RIPPLE_SCALE } from './ripples.js';
+import { SURFACE_Y } from './underwater/light.js';
 
 const MAX_RINGS = 10;
 // Ship wake trail: the live hull pose plus up to WAKE_POINTS-1 frozen poses dropped along
@@ -92,6 +93,13 @@ export class Ocean {
       // Track poses, newest first: xy = hull position, zw = unit forward direction.
       uTrailPos: { value: Array.from({ length: WAKE_POINTS }, () => new THREE.Vector4(0, 0, 0, 0)) },
       uTrailN: { value: 0 },
+      // 0 above water .. 1 below: switches the surface shader to its underside branch.
+      uUnder: { value: 0 },
+      // Blue Hour water-column light (underwater/light.js): sparse-peak swell, caustic web
+      // inside the light, mean surface height the rays and the underside are measured from.
+      uPattern: { value: 0 },
+      uCausticMode: { value: 0 },
+      uSurfaceY: { value: SURFACE_Y },
     };
     this.wakeTrail = [];
     this._wakeFrozen = null;
@@ -296,6 +304,8 @@ export class Ocean {
       if (un[i].w > 0 && this.time - un[i].z > 3.2) un[i].w = 0;
     }
 
-    this.renderReflection(camera, [this.mesh, ...hiddenForReflection]);
+    // Below the surface the planar reflection is invisible (the underside branch draws
+    // the sky through Snell's window instead), so skip that extra scene pass.
+    if (u.uUnder.value < 0.5) this.renderReflection(camera, [this.mesh, ...hiddenForReflection]);
   }
 }

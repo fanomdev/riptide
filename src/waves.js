@@ -69,6 +69,27 @@ export function ambientHeight(x, z, time, seaState) {
   return h;
 }
 
+/**
+ * CPU twin of the shader's ambientWave(): height plus analytic slope (dh/dx, dh/dz)
+ * for the same swell table and amplitude gain. The kelp spring simulation samples this
+ * so the forest is driven by the visible surface waves rather than a looping animation.
+ */
+export function ambientWaveAt(x, z, time, gain) {
+  let height = 0, sx = 0, sz = 0;
+  for (let i = 0; i < SWELL.length; i++) {
+    const w = SWELL[i];
+    const dx = Math.cos(w.angle), dz = Math.sin(w.angle);
+    const ph = (dx * x + dz * z) * w.k - w.omega * time + w.phase;
+    const s = Math.max(0.5 + 0.5 * Math.sin(ph), 0.0001);
+    const c = Math.cos(ph);
+    height += w.amp * gain * (2 * Math.pow(s, w.sharp) - 1);
+    const sl = w.amp * gain * w.sharp * Math.pow(s, w.sharp - 1) * c * w.k;
+    sx += dx * sl;
+    sz += dz * sl;
+  }
+  return { height, sx, sz };
+}
+
 /** Ambient water surface velocity (vertical), used by floaters for added-mass drag. */
 export function ambientVerticalVelocity(x, z, time, seaState) {
   const e = 1 / 60;

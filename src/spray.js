@@ -1,6 +1,7 @@
 /** Splash droplets and thin spray mist rendered as a single point cloud. */
 import * as THREE from 'three';
 import { GRAVITY } from './waves.js';
+import { clamp } from './math.js';
 
 const MAX = 1800;
 
@@ -31,6 +32,7 @@ export class Spray {
       uniforms: {
         uScale: { value: 800 },
         uTint: { value: new THREE.Color('#f4fbff') },
+        uFade: { value: 1 },
       },
       vertexShader: /* glsl */ `
         attribute float aSize;
@@ -51,6 +53,7 @@ export class Spray {
       fragmentShader: /* glsl */ `
         precision highp float;
         uniform vec3 uTint;
+        uniform float uFade;
         varying float vAlpha;
         varying float vKind;
         void main() {
@@ -60,7 +63,7 @@ export class Spray {
           float edge = vKind > 0.5 ? smoothstep(1.0, 0.05, r) : smoothstep(1.0, 0.55, r);
           float highlight = vKind > 0.5 ? 1.0 : smoothstep(0.6, 0.0, length(p - vec2(-0.25, -0.3)));
           vec3 col = mix(uTint * 0.72, uTint, highlight * 0.65);
-          gl_FragColor = vec4(col, edge * vAlpha);
+          gl_FragColor = vec4(col, edge * vAlpha * uFade);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }
@@ -83,7 +86,7 @@ export class Spray {
   }
 
   burst(x, y, z, impact = 5, size = 1) {
-    const droplets = Math.round(Math.min(72, 14 + impact * 4.2 * size));
+    const droplets = Math.round(Math.min(150, 14 + impact * 4.2 * size));
     for (let i = 0; i < droplets; i++) {
       const a = Math.random() * Math.PI * 2;
       const radial = (0.35 + Math.random() * 1.0) * (0.8 + impact * 0.28) * Math.sqrt(size);
@@ -94,7 +97,7 @@ export class Spray {
         0.55 + Math.random() * 0.75, 0.035 + Math.random() * 0.075 * Math.sqrt(size), 0
       );
     }
-    const puffs = Math.round(4 + impact * 0.6 * size);
+    const puffs = Math.round(Math.min(30, 4 + impact * 0.6 * size));
     for (let i = 0; i < puffs; i++) {
       const a = Math.random() * Math.PI * 2;
       const radial = (0.2 + Math.random() * 0.6) * Math.sqrt(size);
@@ -112,8 +115,8 @@ export class Spray {
    * edge tangent and `width` its length. `power` (~0.2..2.4) scales its size.
    */
   curtain(cx, cy, cz, nx, nz, ax, az, width, power = 1) {
-    const p = Math.max(0.2, Math.min(2.4, power));
-    const drops = Math.round(Math.max(12, Math.min(96, 16 + width * 13 + p * 16)));
+    const p = Math.max(0.2, Math.min(4.4, power));
+    const drops = Math.round(Math.max(12, Math.min(130, 16 + width * 13 + p * 16)));
     for (let i = 0; i < drops; i++) {
       const s = (Math.random() - 0.5) * width;
       const out = (0.7 + Math.random() * 2.3) * (0.5 + p * 0.6);
@@ -125,7 +128,7 @@ export class Spray {
         0.55 + Math.random() * 0.7, 0.04 + Math.random() * 0.085 * (0.75 + p * 0.35), 0
       );
     }
-    const puffs = Math.round(Math.max(3, Math.min(18, 3 + width * 1.6 + p * 3.5)));
+    const puffs = Math.round(Math.max(3, Math.min(28, 3 + width * 1.6 + p * 3.5)));
     for (let i = 0; i < puffs; i++) {
       const s = (Math.random() - 0.5) * width;
       const out = (0.3 + Math.random() * 0.9) * (0.5 + p * 0.5);
@@ -173,5 +176,10 @@ export class Spray {
 
   setViewport(height, fovDeg) {
     this.material.uniforms.uScale.value = height / (2 * Math.tan(THREE.MathUtils.degToRad(fovDeg) * 0.5));
+  }
+
+  /** Underwater blend (0 above water .. 1 below); spray droplets belong to the air. */
+  setUnderwater(k) {
+    this.material.uniforms.uFade.value = 1 - clamp(k, 0, 1) * 0.92;
   }
 }

@@ -24,6 +24,8 @@ export const SKY_FRAG = /* glsl */ `
   uniform float uFlash;
   uniform vec3 uFlashDir;
   uniform vec3 uFlashColor;
+  uniform float uUnderwater;   // 0 above water .. 1 below (see underwater.js)
+  uniform vec3 uUnderColor;    // underwater haze colour the dome fades into
   out vec4 fragColor;
   #define gl_FragColor fragColor
 
@@ -147,6 +149,19 @@ export const SKY_FRAG = /* glsl */ `
     col = mix(col, uHorizon * 1.02 + uSunColor * 0.07 * pow(sd, 2.0) * uSunVis, band * 0.34);
     col += uFlashColor * uFlash * (0.045 + 0.06 * max(dot(d, normalize(uFlashDir)), 0.0));
     col = max(col, vec3(0.0)) * uExposure;
+    if (uUnderwater > 0.001) {
+      // Below the surface the dome becomes the water column: brighter overhead where
+      // daylight comes down, with a faint glow in the sun's bearing.
+      vec3 water = uUnderColor * (0.70 + 0.30 * smoothstep(-0.25, 0.9, d.y));
+      water += uSunColor * pow(max(dot(d, sun), 0.0), 6.0) * 0.14 * (1.0 - smoothstep(0.2, 0.9, uDark));
+      float k = clamp(uUnderwater, 0.0, 1.0);
+      vec3 skyCol = col;
+      col = mix(skyCol, water, k);
+      // Looking up, the real sky shows through the open window of the surface (see the
+      // underside branch in shaders/ocean.js): keep the dome, only lightly hazed.
+      float upWin = smoothstep(0.0, 0.16, d.y);
+      col = mix(col, mix(skyCol, water, 0.30), k * upWin);
+    }
     gl_FragColor = vec4(col, 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>

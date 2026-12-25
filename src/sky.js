@@ -57,6 +57,8 @@ export class Sky {
       uFlash: { value: 0 },
       uFlashDir: { value: this.flashDir },
       uFlashColor: { value: this.flashColor },
+      uUnderwater: { value: 0 },
+      uUnderColor: { value: new THREE.Color('#07293f') },
     };
 
     this.mesh = new THREE.Mesh(
@@ -106,6 +108,12 @@ export class Sky {
   setWeather(weather) {
     this.dark = weather.dark;
     this.overcast = clamp(weather.overcast, 0, 1);
+  }
+
+  /** Underwater blend (0 above water .. 1 below) and the haze colour the dome fades to. */
+  setUnderwater(k, color = null) {
+    this.uniforms.uUnderwater.value = clamp(k, 0, 1);
+    if (color) this.uniforms.uUnderColor.value.copy(color);
   }
 
   /** Current lightning flash envelope + direction/colour (sky-space). */

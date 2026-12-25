@@ -1,0 +1,49 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Island seed generator</title></head>
+<body>
+<pre id="out">generating…</pre>
+<script type="module">
+// Island seed generator: uses procedural-terrains' island noise to bake a few island
+// height fields that the game ships as data (public/models/island-seeds.json).
+// Run the dev server and open /tools/island-generator.html?seeds=11,29,47,83,131,199
+import * as THREE from 'three';
+import { createTerrain } from 'procedural-terrains';
+const out = document.getElementById('out');
+const gen = window.__islands = { ready: false, err: null };
+try {
+  const q = new URLSearchParams(location.search);
+  const seeds = (q.get('seeds') || '11,29,47,83,131,199,263,331').split(',').map(Number);
+  const N = Number(q.get('n') || 112);
+  const SPAN = Number(q.get('span') || 124);     // world metres either side of the island centre
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 32;
+  const renderer = new THREE.WebGLRenderer({ canvas });
+  const fields = [];
+  for (const seed of seeds) {
+    const terrain = await createTerrain({ renderer, configuration: {
+      layout: { chunkCount: 2, chunkSize: 128 },
+      heightScale: 76, seaLevel: 0,
+      source: { kind: 'noise', seed, octaves: 7 },
+    } });
+    const data = new Array(N * N);
+    let mn = 1e9, mx = -1e9, land = 0;
+    for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+      const x = -SPAN + (i / (N - 1)) * SPAN * 2, z = -SPAN + (j / (N - 1)) * SPAN * 2;
+      const h = terrain.sampleHeight(x, z) ?? 0;
+      data[j * N + i] = Math.round(h * 100) / 100;
+      mn = Math.min(mn, h); mx = Math.max(mx, h); if (h > 0.4) land++;
+    }
+    fields.push({ seed, min: mn, max: mx, land: land / (N * N), data });
+    terrain.dispose();
+  }
+  gen.fields = fields; gen.n = N; gen.span = SPAN; gen.ready = true;
+  const f0 = fields[0];
+  let ascii = '';
+  const step = Math.round(N / 28);
+  for (let j = 0; j < N; j += step) { let row = ''; for (let i = 0; i < N; i += step) { const h = f0.data[j * N + i]; row += h > 40 ? '#' : h > 20 ? '+' : h > 8 ? ':' : h > 0.4 ? '.' : ' '; } ascii += row + '\n'; }
+  out.textContent = fields.map(f => `seed ${f.seed}: min ${f.min.toFixed(1)} max ${f.max.toFixed(1)} land ${(f.land * 100).toFixed(0)}%`).join('\n') + '\n\n' + ascii;
+} catch (e) { gen.err = String(e && e.stack || e); out.textContent = 'ERR ' + gen.err; }
+</script>
+</body>
+</html>

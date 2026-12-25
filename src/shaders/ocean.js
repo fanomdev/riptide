@@ -1,5 +1,6 @@
 /** Ocean surface: displaced polar mesh, analytic swell, capillary detail, planar reflection and foam. */
 import { waveGLSL } from '../waves.js';
+import { LIGHT_GLSL } from '../underwater/light.js';
 
 const WAVES = waveGLSL();
 
@@ -191,6 +192,10 @@ export const OCEAN_FRAG = /* glsl */ `
   uniform float uFlash;
   uniform vec3 uFlashDir;
   uniform vec3 uFlashColor;
+  uniform float uUnder;      // 0 above water .. 1 fully below (see underwater.js)
+  uniform float uSurfaceY;   // mean sea level the Blue Hour swell / rays use
+  uniform int uPattern;      // 0 sparse peaks, 1 ridge web
+  uniform int uCausticMode;  // 0 inside the march, 1 painted on screen
 
   uniform sampler2D uReflection;
   uniform mat4 uReflectMatrix;
@@ -202,6 +207,7 @@ export const OCEAN_FRAG = /* glsl */ `
 
   ${WAVES}
   ${WAKE}
+  ${LIGHT_GLSL}
 
   float decodeRipple(vec2 rg) {
     return ((rg.r * 65280.0 + rg.g * 255.0) / 65535.0) * 2.0 - 1.0;
@@ -273,6 +279,66 @@ export const OCEAN_FRAG = /* glsl */ `
     float dist = length(rel);
     vec3 V = -rel / max(dist, 1e-4);
     vec3 L = normalize(uSunDir);
+
+    // ---- The underside of the surface, seen from below ----
+    // Seen from underneath the sea surface is a clear window: the waves live on the top
+    // side only, so nothing is painted on the underside. Looking up, the mesh stays
+    // almost transparent with a faint aqua cast and the real scene above - sky dome,
+    // sun, clouds, the ship - shows straight through it. Toward the horizon the view
+    // ray passes the critical angle and the window closes into an opaque mirror of the
+    // deep water (Snell\x27s window). Foam, rain crowns and rings stay on the top side.
+    if (uUnder > 0.5) {
+      const vec3 WATER_DEEP = vec3(0.0017, 0.014, 0.025);
+      const vec3 WATER_SHALLOW = vec3(0.0078, 0.047, 0.068);
+      vec3 rd = normalize(surf - uCamPos);
+      float stormK = clamp(uStorm, 0.0, 1.0);
+      float side = clamp(0.5 + 0.5 * dot(normalize(rd.xz + vec2(1e-4)), normalize(L.xz + vec2(1e-4))), 0.0, 1.0);
+
+      // Looking down, and across the deep: the clear water gradient, fully opaque.
+      float upness = clamp(0.5 + 0.62 * clamp(rd.y, -1.0, 1.0) + uCamPos.y * 0.018, 0.0, 1.0);
+      vec3 deepCol = mix(WATER_DEEP, WATER_SHALLOW, pow(upness, 1.35));
+      deepCol += WATER_SHALLOW * 0.55 * pow(side, 3.0) * (0.35 + 0.65 * upness);
+
+      vec3 col = deepCol;
+      float alpha = 1.0;
+      // Distance haze: only thickens the far, grazing water; the open window stays clear.
+      float fogF = 1.0 - exp(-pow(dist * 0.012, 2.0));
+      float haze = clamp(fogF, 0.0, 0.72);
+
+      if (rd.y > 0.0005) {
+        // Open window: the surface is see-through as soon as the view looks up from the
+        // water. Depth, tilt and weather only tint the glass; the last degrees above the
+        // horizon close into the deep-water mirror so the seam stays clean. No swell
+        // pattern is drawn here - the waves are a top-side effect.
+        float winMix = smoothstep(0.012, 0.13, rd.y);
+        float depthK = clamp(-uCamPos.y / 34.0, 0.0, 1.0);
+        float tilt = smoothstep(0.0, 0.65, rd.y);
+        float winA = mix(0.30 + 0.14 * depthK, 0.07 + 0.05 * depthK, tilt) * mix(1.0, 1.35, stormK);
+        vec3 tint = mix(vec3(0.05, 0.27, 0.37), vec3(0.24, 0.56, 0.66), tilt);
+        tint *= mix(1.0, 0.60, stormK);
+        // A faint sheen toward the sun so the clear water reads as sunlit, not a hole.
+        float sunSide = pow(max(dot(normalize(rd), L), 0.0), 3.0);
+        tint += vec3(0.10, 0.16, 0.15) * sunSide * (1.0 - 0.65 * stormK);
+
+        // Closed window (grazing horizon): the deep water, opaque.
+        vec3 refl = deepCol * (1.10 + 0.40 * side);
+        refl += WATER_SHALLOW * 0.45 * pow(side, 2.0) * (0.6 + 0.4 * upness);
+        refl += uFlashColor * uFlash * 0.30;
+
+        // Haze thickens the window only right at the horizon; looking up stays clear.
+        float whaze = haze * (1.0 - 0.92 * smoothstep(0.02, 0.35, rd.y));
+        vec3 winCol = mix(tint, deepCol, whaze * 0.8);
+        float winAlpha = mix(winA, 1.0, whaze * 0.85);
+
+        col = mix(refl, winCol, winMix);
+        alpha = mix(1.0, winAlpha, winMix);
+      }
+
+      gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+      #include <tonemapping_fragment>
+      #include <colorspace_fragment>
+      return;
+    }
 
     // ---- Analytic surface gradient (same swell as the buoyancy solver) ----
     vec2 slope;
@@ -409,12 +475,16 @@ export const OCEAN_FRAG = /* glsl */ `
     // Foam is the first thing to light up when lightning flashes.
     foamLit += uFlashColor * uFlash * (0.55 + 0.75 * pow(max(dot(reflect(-V, n), LF), 0.0), 3.0));
 
-    // ---- Optical blend: the open sea is deep and opaque ----
-    // No seabed or rocks show through; the Clarity slider now works on the body colour
-    // (clear = bright turquoise, murky = deep blue) instead of revealing the bottom.
-    float baseOpacity = 0.962 + 0.036 * uClarity;
-    float opacity = mix(baseOpacity, 0.995, smoothstep(0.06, 0.62, F));
-    opacity = mix(opacity, 1.0, smoothstep(55.0, 260.0, dist));
+    // ---- Optical blend: clear near water lets the kelp forest show through ----
+    // Close to the camera the sea is clear enough to make out the kelp swaying on the
+    // seabed; it thickens with distance and grazing angles into the opaque deep-blue
+    // horizon, so the open sea still reads as deep water. The Clarity slider both tints
+    // the body colour (murky deep blue → bright turquoise) and clears the near water.
+    float nearClear = 1.0 - smoothstep(40.0, 140.0, dist);
+    float baseOpacity = mix(0.995, 0.60 + 0.12 * uClarity, nearClear);
+    float grazing = smoothstep(0.06, 0.62, F) * smoothstep(10.0, 70.0, dist);
+    float opacity = mix(baseOpacity, 0.995, grazing);
+    opacity = mix(opacity, 1.0, smoothstep(90.0, 240.0, dist));
     float foamAlpha = clamp(foam, 0.0, 1.0) * 0.96;
     float alpha = clamp(max(opacity, foamAlpha) + foamAlpha * 0.12, 0.0, 1.0);
 

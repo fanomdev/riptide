@@ -232,6 +232,14 @@ export class Ship {
     this._splashClock = 0;
     this.splashCount = 0;
     this._prevClear = null;
+    // Riding and flying off big swells.
+    this.vy = 0;
+    this.airborne = false;
+    this.airTime = 0;
+    this.lastAirTime = 0;
+    this.lastImpact = 0;
+    this.landings = 0;
+    this._rideInit = true;
     this.wheelAngle = 0;
     this.wheelSway = 0;
     this.wheelLean = 0;
@@ -808,8 +816,8 @@ export class Ship {
       const mesh = new THREE.Mesh(geo, sailMat); mesh.frustumCulled = false; group.add(mesh);
       this.jibs.push({ kind: 'jib', name, mesh, pos, us, vs, top, tack, clew, bulge, phase, dir: 1 });
     };
-    addJib('forestaysail', new THREE.Vector3(0, 10.15, -2.24), new THREE.Vector3(0, 2.2, -6.9), new THREE.Vector3(0, 3.2, -3.7), 0.42, 0.4);
-    addJib('flying-jib', new THREE.Vector3(0, 10.85, -2.22), new THREE.Vector3(0, 4.02, -11.35), new THREE.Vector3(0, 4.72, -6.25), 0.5, 1.7);
+    addJib('forestaysail', new THREE.Vector3(0, 10.15, -2.24), new THREE.Vector3(0, 2.2, -6.9), new THREE.Vector3(0, 3.2, -3.7), 0.56, 0.4);
+    addJib('flying-jib', new THREE.Vector3(0, 10.85, -2.22), new THREE.Vector3(0, 4.02, -11.35), new THREE.Vector3(0, 4.72, -6.25), 0.66, 1.7);
 
     // Bowsprit, jib boom and its martingale stay.
     addCylinder(0, 1.92, -6.15, 0, 3.72, -10.2, 0.125, 0.075, mastMat, 10);
@@ -924,18 +932,34 @@ export class Ship {
     this.throttle = rawThrottle;
     this.steer = steer;
 
+    // ---- Wind in the rigging ----
+    // Canvas keeps working with the helm amidships: a breeze down the rigging fills the
+    // sails and walks the ship forward on her own, strongest with the wind dead astern
+    // and nothing with the wind ahead of the beam (she cannot claw upwind under square
+    // sail). The player's throttle still overrides it completely.
+    const windPush = Math.min(0.34 + clamp(wind, 0, 3.6) * 0.72, 2.7); // m/s downwind at full alignment
+    const windAlign = -Math.sin(this.yaw + BASE_WIND_ANGLE);          // +1 wind dead astern, −1 dead ahead
+    const windDrive = Math.pow(clamp(windAlign, 0, 1), 0.85);
+    const atHelm = Math.abs(rawThrottle) > 0.02;
+    this.windDrive = windDrive;
+    this.windPush = windPush;
+
     // ---- Speed: accelerate toward the throttle's target, brake to a true stop ----
     const targetSpeed = rawThrottle >= 0 ? rawThrottle * MAX_FORWARD : rawThrottle * Math.abs(MAX_REVERSE);
-    if (rawThrottle !== 0) {
+    if (atHelm) {
       const toward = targetSpeed - this.speed;
       const rate = rawThrottle > 0 ? (toward >= 0 ? ACCEL_FORWARD : BRAKE) : (toward <= 0 ? ACCEL_REVERSE : BRAKE);
       this.speed += clamp(toward, -rate * dt, rate * dt);
     } else {
-      const decel = (BRAKE + Math.abs(this.speed) * 0.16) * dt;
-      if (Math.abs(this.speed) <= decel) this.speed = 0;
-      else this.speed -= Math.sign(this.speed) * decel;
+      // Helm amidships: the wind carries her. She gathers way as the canvas fills, then
+      // eases off to the breeze's own pace; when the wind comes ahead there is no drive
+      // and she coasts down like a ship losing her wind.
+      const windTarget = windPush * windDrive;
+      const toward = windTarget - this.speed;
+      const rate = toward > 0 ? 0.22 + windPush * 0.30 : BRAKE * 0.7;
+      this.speed += clamp(toward, -rate * dt, rate * dt);
     }
-    if (Math.abs(this.speed) < 0.004 && rawThrottle === 0) this.speed = 0;
+    if (Math.abs(this.speed) < 0.004 && !atHelm && windDrive < 0.02) this.speed = 0;
     this.speed = clamp(this.speed, MAX_REVERSE, MAX_FORWARD);
 
     // ---- Steering: needs way on, turns right for positive steer ----
@@ -954,17 +978,27 @@ export class Ship {
     const fx = -Math.sin(this.yaw), fz = -Math.cos(this.yaw);
     this.baseX += fx * this.speed * dt;
     this.baseZ += fz * this.speed * dt;
+    // Islands: keep the hull in open water instead of sailing through a beach.
+    if (env.keepOffshore) env.keepOffshore(this);
 
-    // ---- Sails: hoist while under way, fill with wind, lower and go limp at rest ----
-    this.driving = Math.abs(rawThrottle) > 0.02 || Math.abs(this.speed) > 0.28;
-    const hoistTarget = this.driving ? 1 : 0;
-    this.sailHoist = damp(this.sailHoist, hoistTarget, this.driving ? 1.15 : 1.55, dt);
-    if (this.sailHoist < 0.004 && !this.driving) this.sailHoist = 0;
-    if (this.sailHoist > 0.996 && this.driving) this.sailHoist = 1;
+    // ---- Sails: hoisted and full whenever there is a breeze on the canvas or the ship is
+    // under command. Left alone with no wind to drive her (wind ahead of the beam, or a
+    // flat calm) she loses way, stops, and the canvas flattens and rolls back up. ----
+    this.driving = atHelm || Math.abs(this.speed) > 0.28;
+    const breeze = clamp((wind - 0.06) / 0.22, 0, 1); // canvas goes up as soon as any breeze blows
+    const stalled = !atHelm && steer === 0 && Math.abs(this.speed) < 0.07 && windDrive < 0.04;
+    const hoistTarget = stalled ? 0 : Math.max(atHelm ? 1 : 0, breeze);
+    this.sailHoist = damp(this.sailHoist, hoistTarget, hoistTarget > this.sailHoist ? 1.15 : 1.55, dt);
+    if (this.sailHoist < 0.004 && hoistTarget === 0) this.sailHoist = 0;
+    if (this.sailHoist > 0.996 && hoistTarget === 1) this.sailHoist = 1;
     const windFactor = clamp(0.56 + wind * 0.135, 0.6, 1.0);
-    const fillTarget = this.driving ? clamp((0.38 + 0.62 * speedRatio) * windFactor, 0, 1) : 0;
-    this.sailFill = damp(this.sailFill, fillTarget, this.driving ? 1.65 : 2.5, dt);
-    if (this.sailFill < 0.004 && !this.driving) this.sailFill = 0;
+    // Wind alone fills the canvas: harder in a strong breeze and with the wind astern,
+    // slack and half-empty with the wind on the bow.
+    const windFill = clamp((0.44 + 0.15 * Math.min(wind, 3.4)) * (0.52 + 0.48 * Math.max(windAlign, 0)), 0, 1);
+    const underWay = clamp((0.38 + 0.62 * speedRatio) * windFactor, 0, 1);
+    const fillTarget = stalled ? 0 : (atHelm ? Math.max(underWay, windFill) : windFill);
+    this.sailFill = damp(this.sailFill, fillTarget, fillTarget > this.sailFill ? 1.65 : 2.5, dt);
+    if (this.sailFill < 0.004 && fillTarget < 0.004) this.sailFill = 0;
 
     // Wind relative to the hull for bracing square yards and shaping cloth.
     const cy = Math.cos(this.yaw), sy = Math.sin(this.yaw);
@@ -1002,11 +1036,68 @@ export class Ship {
     const speedHeel = clamp(Math.abs(this.speed) / 3.2, 0, 1) * Math.sign(this.speed >= 0 ? 1 : -1);
     const turnHeel = clamp(-this._yawRate * speedHeel * 0.34, -0.26, 0.26);
     const turnPitch = Math.abs(this._yawRate) * speedRatio * 0.045; // bows lift a touch as she carves
-    const targetPitch = clamp(Math.atan2(hBow - hStern, L * 2) * 0.72 * seaHarder + turnPitch, -0.6, 0.6);
-    const targetRoll = clamp(Math.atan2(hStar - hPort, B * 2) * 0.62 * seaHarder + Math.sin(elapsed * 0.55) * 0.015 + turnHeel, -0.68, 0.68);
-    this.heave = damp(this.heave, targetY, 1.6, dt);
-    this.pitch = damp(this.pitch, targetPitch, 1.5, dt);
-    this.roll = damp(this.roll, targetRoll, 2.2, dt);
+    // ---- Riding the swell ----
+    // The hull sits on the surface and follows it. The swell's own vertical speed and
+    // acceleration at the hull are sampled a hair before and after now from the *current*
+    // sea state — never from the difference between one frame's surface and the last —
+    // so throwing the Wave violence slider about can never jolt or launch her: the ride
+    // height simply eases to the new sea level at a bounded rate.
+    const G = 9.81;
+    const EPS = 0.006;
+    const hullSurf = (tt) => (
+      this.waveAt(0, -L, tt, seaState) * 0.3 + this.waveAt(0, L, tt, seaState) * 0.3 +
+      this.waveAt(-B, 0, tt, seaState) * 0.12 + this.waveAt(B, 0, tt, seaState) * 0.12 +
+      this.waveAt(0, 0, tt, seaState) * 0.16
+    );
+    const sPast = hullSurf(time - EPS), sFut = hullSurf(time + EPS);
+    const waterVel = clamp((sFut - sPast) / (2 * EPS), -22, 22);
+    const waterAcc = clamp((sFut - 2 * (targetY - 0.2) + sPast) / (EPS * EPS), -90, 90);
+    if (this._rideInit) { this.heave = targetY; this.vy = waterVel; this._rideInit = false; this.airborne = false; }
+    if (!this.airborne) {
+      if (waterAcc < -0.85 * G && targetY - this.heave < 0.8 && this.heave - targetY < 0.8) {
+        // The back of a huge swell is falling away faster than gravity can pull her down:
+        // she launches clean off the crest, flies a ballistic arc, and slams back in.
+        this.airborne = true;
+        this.airTime = 0;
+        this.vy = waterVel;
+      } else {
+        // Hold her to the surface as it moves, easing out any gap (a change of sea state,
+        // or being set down elsewhere) at a bounded rate. Raising or lowering the Wave
+        // violence slider lifts or lowers her smoothly — it can never fling her.
+        const followMax = (4 + Math.min(Math.abs(waterVel), 4)) * dt;
+        this.heave += clamp(targetY - this.heave, -followMax, followMax);
+        this.vy = waterVel;
+      }
+    }
+    if (this.airborne) {
+      this.airTime += dt;
+      this.vy -= G * dt;
+      this.heave += this.vy * dt;
+      if (this.heave <= targetY) {
+        // Touchdown. `impact` is how hard she meets the water (m/s): her own fall plus
+        // the surface's speed relative to her.
+        const impact = Math.max(0, waterVel - this.vy);
+        this.heave = targetY;
+        this.vy = waterVel;
+        this.airborne = false;
+        this.lastImpact = impact;
+        this.lastAirTime = this.airTime;
+        if (impact > 1.5 && this.airTime > 0.16) {
+          this.landings++;
+          this._emitLanding(impact, env);
+        }
+      }
+    }
+
+    let targetPitch = clamp(Math.atan2(hBow - hStern, L * 2) * 0.72 * seaHarder + turnPitch, -0.6, 0.6);
+    let targetRoll = clamp(Math.atan2(hStar - hPort, B * 2) * 0.62 * seaHarder + Math.sin(elapsed * 0.55) * 0.015 + turnHeel, -0.68, 0.68);
+    if (this.airborne) {
+      // In the air the bows follow the flight: up as she rises off the crest, down as she falls.
+      targetPitch = clamp(Math.atan2(hBow - hStern, L * 2) * 0.3 + this.vy * 0.035, -0.5, 0.5);
+      targetRoll = clamp(Math.atan2(hStar - hPort, B * 2) * 0.25 + turnHeel, -0.35, 0.35);
+    }
+    this.pitch = damp(this.pitch, targetPitch, this.airborne ? 0.9 : 1.5, dt);
+    this.roll = damp(this.roll, targetRoll, this.airborne ? 0.8 : 2.2, dt);
 
     this.group.position.set(this.baseX, this.heave, this.baseZ);
     this.group.rotation.set(this.pitch, this.yaw, this.roll);
@@ -1091,6 +1182,38 @@ export class Ship {
     }
   }
 
+  /** A huge splash when the ship falls out of a big swell and lands back in the water. */
+  _emitLanding(impact, env) {
+    const spray = env.spray;
+    const power = clamp(impact * 0.5, 0.8, 4.4);
+    // Foam ring where the hull meets the water.
+    this.ocean?.addRing?.(this.baseX, this.baseZ, clamp(0.8 + power * 0.45, 1, 3));
+    if (!spray) return;
+    const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
+    const fx = -s, fz = -c;    // bow direction
+    const lx = c, lz = -s;     // starboard
+    const surf = (pt) => this.ocean?.heightAt(pt.x, pt.z) ?? this.heave;
+    // Walls of water thrown up all round the hull: bow, stern and both sides fore and aft.
+    const walls = [
+      [0, -6.2, fx, fz, 4.6], [0, 6.5, -fx, -fz, 4.6],
+      [-1.75, -1.5, -lx, -lz, 5.5], [1.75, -1.5, lx, lz, 5.5],
+      [-1.75, 2.3, -lx, -lz, 5.5], [1.75, 2.3, lx, lz, 5.5],
+    ];
+    for (const [px, pz, nx, nz, width] of walls) {
+      const pt = this._localToWorld(px, pz);
+      const y = Math.max(surf(pt), this.heave - 0.25);
+      spray.curtain(pt.x, y, pt.z, nx, nz, fx, fz, width, power);
+      spray.curtain(pt.x, y + 0.1, pt.z, nx, nz, fx, fz, width, power * 0.72);
+    }
+    // A crown of heavy drops over the whole hull, with mist above it.
+    for (const [ox, oz] of [[0, -2.8], [0, 1.2], [-0.9, -0.8], [0.9, -0.8]]) {
+      const pt = this._localToWorld(ox, oz);
+      spray.burst(pt.x, Math.max(surf(pt), this.heave - 0.3), pt.z, 6 + power * 1.8, 1.4 + power * 0.35);
+    }
+    this.splashCount++;
+    this._splashClock = 0;
+  }
+
   /** Throw water off the bow and down both sides when the hull slams over a swell. */
   _emitSplash(spray, power) {
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
@@ -1119,13 +1242,29 @@ export class Ship {
     const hoist = this.sailHoist;
     const fill = this.sailFill;
     const wx = this._windLocalX ?? 0.92, wz = this._windLocalZ ?? 0.38;
-    const dirSign = wz >= 0 ? 1 : -1;
-    const squareDir = dirSign;
-    const sideDir = wx >= 0 ? 1 : -1;
-    const windFactor = clamp(0.56 + (this.wind ?? 0.35) * 0.135, 0.6, 1.0);
-    const flutter = 2.4 + (this.wind ?? 0.35) * 1.25 + Math.abs(this.speed) * 0.2;
-    const braceTarget = clamp(Math.atan2(wx * squareDir, Math.max(0.3, Math.abs(wz))), -0.36, 0.36) * fill;
-    this._brace = damp(this._brace, braceTarget, 2.2, dt || 0.016);
+    // Square sails only ever belly forward (toward the bow, local −z): the wind fills them
+    // when it blows from astern. With the wind from ahead of the beam they are taken aback,
+    // so they luff slack and hang nearly flat instead of billowing backward over the deck.
+    const squareDir = -1;
+    // Sideways belly side for the fore-and-aft sails: to leeward. With the wind dead
+    // astern hold the last side so the canvas does not flicker port to starboard.
+    if (Math.abs(wx) > 0.06) this._leeward = wx >= 0 ? 1 : -1;
+    const sideDir = this._leeward ?? (wx >= 0 ? 1 : -1);
+    const windSpeed = clamp(this.wind ?? 0.35, 0, 3.6);
+    const wLen = Math.hypot(wx, wz) || 1e-4;
+    // 1 when the wind blows straight from the bow aft (sails aback), 0 on a reach or run.
+    const windAhead = clamp(wz / wLen, 0, 1);
+    const foreAftEffect = (0.68 + 0.32 * clamp(0.56 + windSpeed * 0.135, 0.6, 1.0)) * (1 - 0.7 * windAhead);
+    // How much wind is blowing toward the bow: 1 dead astern, 0 on the beam or from ahead.
+    const aft = clamp(-wz / wLen, 0, 1);
+    const PUFF_SQ = 2.95; // square-sail depth: deep round bellies that read from the deck and at a distance
+    const PUFF_SP = 2.4;  // spanker depth
+    const PUFF_J = 2.4;   // jib depth
+    const windFactor = clamp(0.56 + windSpeed * 0.135, 0.6, 1.0);
+    const flutter = 2.4 + windSpeed * 1.25 + Math.abs(this.speed) * 0.2;
+    // Yards swing round toward the wind: brace hard when the wind is on the beam or quarter.
+    const braceTarget = clamp(Math.atan2(wx * squareDir, Math.max(0.18, Math.abs(wz))), -0.56, 0.56) * clamp(fill * 1.25, 0, 1) * (0.35 + 0.65 * aft);
+    this._brace = damp(this._brace, braceTarget, 2.0, dt || 0.016);
 
     // ---- Square sails ----
     for (const s of this.squareSails) {
@@ -1137,24 +1276,31 @@ export class Ship {
       s.pivot.rotation.y = this._brace + Math.sin(elapsed * 0.35 + s.phase) * 0.015 * fill;
       s.yard.position.set(0, yardY, s.zOff);
       const dir = squareDir;
-      const effect = (0.6 + 0.4 * clamp(wz * dir, 0, 1)) * (0.82 + 0.18 * windFactor);
+      // Full canvas with the wind astern; slack and luffing with the wind on the beam or ahead.
+      const effect = (0.15 + 0.85 * aft) * (0.82 + 0.18 * windFactor);
       s.dir = dir; s.effect = effect;
       const pos = s.pos;
       for (let i = 0; i < pos.count; i++) {
         const u = clamp(s.us[i], 0, 1), v = clamp(s.vs[i], 0, 1);
         const shape = Math.sin(Math.PI * u);
-        const taper = 0.88 + 0.12 * v;
+        // The clews are sheeted in: the foot is narrower than the yard, more so with the wind full.
+        const taper = 0.86 + 0.14 * v - 0.07 * fill * effect * (1 - v);
         let x = (u - 0.5) * W * taper;
         // Foot roach lifts in the middle, more so when the sail is full.
-        const roach = shape * (1 - v) * (1 - v) * (0.16 * hoist + 0.24 * fill * effect);
-        let y = bottomY + v * clothH + roach;
-        // Billow grows toward the head (which is pinned to the yard).
-        const belly = Math.pow(v, 0.72) * shape;
-        const gust = 0.9 + 0.1 * Math.sin(elapsed * flutter * 0.75 + s.phase + u * 2.4) * fill;
-        let z = s.zOff + dir * fill * effect * s.bulge * belly * gust;
+        const roach = shape * (1 - v) * (1 - v) * (0.16 * hoist + 0.44 * fill * effect);
+        // The clews are sheeted down, so a full sail's foot sags in the middle.
+        const sag = shape * (1 - v) * (1 - v) * 0.42 * fill * effect;
+        let y = bottomY + v * clothH + roach - sag;
+        // A square sail hangs like a bag from its yard: pinned along the yard and at the
+        // clews, with the deepest belly low down and the foot carried forward on the wind.
+        const belly = Math.pow(Math.sin(Math.PI * 0.5 * Math.pow(1 - v, 1.2)), 0.9) * Math.pow(shape, 0.72);
+        // Canvas breathes: a slow swell of pressure through the cloth plus a quicker ripple.
+        const swell = 0.5 + 0.5 * Math.sin(elapsed * (0.55 + windSpeed * 0.16) + s.phase * 1.3);
+        const gust = 0.84 + 0.16 * Math.sin(elapsed * flutter * 0.78 + s.phase + u * 2.4) * fill + 0.16 * swell * fill;
+        let z = s.zOff + dir * fill * effect * PUFF_SQ * s.bulge * belly * gust;
         // Slight S-curve across the canvas and a travelling ripple near the foot.
-        z += Math.sin(u * Math.PI * 2 + s.phase) * 0.055 * fill * effect * Math.sin(v * Math.PI);
-        z += dir * Math.sin(elapsed * flutter + v * 4.2 + s.phase + u * 3.4) * 0.075 * fill * effect * shape * (1 - v * 0.55);
+        z += Math.sin(u * Math.PI * 2 + s.phase) * 0.065 * fill * effect * Math.sin(v * Math.PI);
+        z += dir * Math.sin(elapsed * flutter + v * 4.2 + s.phase + u * 3.4) * 0.095 * fill * effect * shape * (1 - v * 0.55);
         // Gathered cloth: tight vertical pleats and a soft sag when lowered.
         const fold = (1 - hoist) * (0.35 + 0.65 * shape);
         z += Math.sin(u * Math.PI * 9 + s.phase * 2.1 + Math.sin(elapsed * 1.6 + s.phase) * 0.5) * 0.115 * fold;
@@ -1193,7 +1339,7 @@ export class Ship {
       sp.gaff.position.copy(mid);
       sp.gaff.quaternion.setFromUnitVectors(UP, _v6.copy(C).sub(D).normalize());
       sp.gaff.scale.set(1, D.distanceTo(C), 1);
-      const effect = 0.55 + 0.45 * clamp(wz, 0, 1);
+      const effect = foreAftEffect;
       sp.dir = sideDir; sp.effect = effect;
       const pos = sp.pos;
       for (let i = 0; i < pos.count; i++) {
@@ -1207,9 +1353,10 @@ export class Ship {
         // Leech roach pushes the aft edge out when full.
         z += Math.pow(u, 3) * Math.sin(Math.PI * v) * (0.16 * hoist + 0.42 * fill * effect);
         z += Math.pow(v, 3) * Math.sin(Math.PI * u) * 0.18 * fill * effect;
-        const gust = 0.9 + 0.1 * Math.sin(elapsed * flutter * 0.8 + sp.phase + v * 3.0) * fill;
-        x += sideDir * fill * effect * sp.bulge * shape * gust;
-        x += sideDir * Math.sin(elapsed * flutter + u * 4.4 + v * 3.1 + sp.phase) * 0.075 * fill * effect * shape;
+        const swell = 0.5 + 0.5 * Math.sin(elapsed * (0.55 + windSpeed * 0.16) + sp.phase * 1.3);
+        const gust = 0.84 + 0.16 * Math.sin(elapsed * flutter * 0.8 + sp.phase + v * 3.0) * fill + 0.16 * swell * fill;
+        x += sideDir * fill * effect * PUFF_SP * sp.bulge * shape * gust;
+        x += sideDir * Math.sin(elapsed * flutter + u * 4.4 + v * 3.1 + sp.phase) * 0.095 * fill * effect * shape;
         const fold = (1 - hoist) * (0.3 + 0.7 * shape);
         x += Math.sin(v * Math.PI * 8 + sp.phase + Math.sin(elapsed * 1.5 + sp.phase) * 0.5) * 0.12 * fold;
         x += sideDir * Math.sin(elapsed * 1.8 + u * 5.0 + sp.phase) * 0.045 * fold;
@@ -1223,7 +1370,8 @@ export class Ship {
     for (const j of this.jibs) {
       const T = j.top, K = j.tack, C = j.clew;
       j.dir = sideDir;
-      const effect = 0.62 + 0.38 * windFactor;
+      // Fore-and-aft sails belly out to leeward: full on a reach or run, slacker when aback.
+      const effect = foreAftEffect;
       j.effect = effect;
       const pos = j.pos;
       for (let i = 0; i < pos.count; i++) {
@@ -1238,9 +1386,10 @@ export class Ship {
         let y = ly + (ry - ly) * u * widthScale;
         let z = lz + (rz - lz) * u * widthScale;
         const shape = Math.sin(Math.PI * clamp(u * widthScale, 0, 1)) * Math.sin(Math.PI * clamp(v, 0, 1));
-        const gust = 0.9 + 0.1 * Math.sin(elapsed * flutter * 0.8 + j.phase + v * 3.2) * fill;
-        x += sideDir * fill * effect * j.bulge * shape * gust;
-        x += sideDir * Math.sin(elapsed * flutter + v * 5.0 + u * 3.2 + j.phase) * 0.07 * fill * effect * shape;
+        const swell = 0.5 + 0.5 * Math.sin(elapsed * (0.55 + windSpeed * 0.16) + j.phase * 1.3);
+        const gust = 0.84 + 0.16 * Math.sin(elapsed * flutter * 0.8 + j.phase + v * 3.2) * fill + 0.16 * swell * fill;
+        x += sideDir * fill * effect * PUFF_J * j.bulge * shape * gust;
+        x += sideDir * Math.sin(elapsed * flutter + v * 5.0 + u * 3.2 + j.phase) * 0.09 * fill * effect * shape;
         const fold = (1 - hoist) * (0.3 + 0.7 * Math.sin(Math.PI * clamp(v, 0, 1)));
         x += sideDir * Math.sin(v * Math.PI * 9 + j.phase + Math.sin(elapsed * 1.6 + j.phase) * 0.5) * 0.10 * fold;
         // Draught pulls the foot up slightly when set.

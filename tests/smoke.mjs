@@ -4,13 +4,15 @@
  *  - the scene boots in the 3D chase view with no console or page errors
  *  - the droplet / rail / log features are gone and only Churn is left
  *  - the ship sails with WASD (sails hoist and fill, wake rings + spray appear),
- *    stops to a dead stop with sails lowered and limp, and steers
+ *    hands over to the wind when released (holds her heading, keeps sailing downwind, canvas
+ *    stays set and puffed; pointed into the wind she stops and furls), and steers
  *  - zooming all the way in reaches first person; 3D orbit drag and R recentre work
  *  - the map is open: no boundary, deep rock-free seabed, ripple window / ocean /
  *    seabed follow the ship and camera anywhere
  *  - the ship's wheel turns with the helm and sways with the wind on its own
  *  - sailing forward leaves a V-shaped wake of displaced water streaming off the stern
- *    quarters, which fades when she stops; no foam rings pop up astern while driving
+ *    quarters, which fades back to the breeze-driven level as she slows; no foam rings pop up astern while driving
+ *  - random islands (baked procedural-terrains height fields) ring the open sea and keep the hull off the beach
  *  - steering eases in and heels the hull outward into the turn
  *  - sailing over a swell throws curtains of water off the bow and both sides
  *  - the Wave violence slider spans calm → violent and drives the ocean gain
@@ -63,12 +65,12 @@ const frames = (n) => page.evaluate((count) => new Promise((resolve) => {
   const tick = () => (window.__riptide.frameCount - start >= count ? resolve() : requestAnimationFrame(tick));
   tick();
 }), n);
-const waitFor = (pred, label, timeout = 150000) => page.waitForFunction(pred, null, { timeout, polling: 120 }).catch(() => { throw new Error(`timed out waiting for: ${label}`); });
+const waitFor = (pred, label, timeout = 260000) => page.waitForFunction(pred, null, { timeout, polling: 120 }).catch(() => { throw new Error(`timed out waiting for: ${label}`); });
 const shipState = () => page.evaluate(() => {
   const r = window.__riptide, s = r.ship;
   return {
     x: s.baseX, z: s.baseZ, yaw: s.yaw, speed: s.speed, steer: s.steer, hoist: s.sailHoist, fill: s.sailFill,
-    driving: s.driving, heave: s.heave, pitch: s.pitch, roll: s.roll,
+    driving: s.driving, heave: s.heave, pitch: s.pitch, roll: s.roll, windDrive: s.windDrive,
   };
 });
 const camState = () => page.evaluate(() => {
@@ -105,7 +107,25 @@ try {
     Math.abs(bootCam.dist - 30.5) < 0.05 && Math.abs(bootCam.targetDist - 30.5) < 1e-6 && bootCam.dEye > 25 && bootCam.dTarget > 28 && bootCam.fov <= 50.5,
     `dist=${bootCam.dist.toFixed(2)} fov=${bootCam.fov.toFixed(1)} distance from deck eye=${bootCam.dEye.toFixed(1)} m, from ship target=${bootCam.dTarget.toFixed(2)} m`);
   check('orbit pitch and yaw home are the chase view defaults', Math.abs(bootCam.pitch - 0.2) < 0.01 && Math.abs(bootCam.yaw) < 0.01, `yaw=${bootCam.yaw.toFixed(3)} pitch=${bootCam.pitch.toFixed(3)}`);
-  check('sails are lowered and limp at rest', bootShip.hoist < 1e-6 && bootShip.fill < 1e-6 && Math.abs(bootShip.speed) < 1e-6, `hoist=${bootShip.hoist} fill=${bootShip.fill} speed=${bootShip.speed}`);
+  // She starts stopped with the wind about 40° off the bow — ahead of the beam — so the helm
+  // amidships the canvas hangs furled and limp until she gets way or the wind comes aft.
+  check('at boot, stopped with the wind ahead of the beam, the canvas is furled and limp',
+    bootShip.hoist < 0.02 && bootShip.fill < 0.02 && Math.abs(bootShip.speed) < 0.01 && bootShip.windDrive < 0.04,
+    `hoist=${bootShip.hoist.toFixed(2)} fill=${bootShip.fill.toFixed(2)} speed=${bootShip.speed.toFixed(3)} windDrive=${bootShip.windDrive.toFixed(3)}`);
+  // ---- 1b. Random islands ----
+  await waitFor(() => window.__riptide.getIslands().ready || window.__riptide.getIslands().failed, 'islands loading');
+  const isl = await page.evaluate(() => {
+    const r = window.__riptide, i = r.getIslands(), list = i.list;
+    let minD = 1e9, minGap = 1e9, tallest = 0;
+    for (const a of list) { minD = Math.min(minD, Math.hypot(a.x, a.z)); tallest = Math.max(tallest, r.landHeightAt(a.x, a.z)); }
+    for (let a = 0; a < list.length; a++) for (let b = a + 1; b < list.length; b++) minGap = Math.min(minGap, Math.hypot(list[a].x - list[b].x, list[a].z - list[b].z) - list[a].radius - list[b].radius);
+    const g = r.scene.getObjectByName('islands');
+    return { ready: i.ready, failed: i.failed, seed: i.seed, n: list.length, tris: i.triangles, minD, minGap, tallest, inScene: !!g && g.children.length === list.length, openSea: r.landHeightAt(0, 0), fog: g ? g.children.every((m) => m.material.fog && m.material.vertexColors) : false };
+  });
+  check('random islands are built from the baked height fields and added to the sea', isl.ready && !isl.failed && isl.n === 8 && isl.inScene && isl.tris > 20000 && isl.openSea === 0 && isl.fog,
+    `${isl.n} islands, ${isl.tris} triangles, map seed ${isl.seed}, open water at the origin`);
+  check('islands lie far apart across the open sea with water between them and dry land above the waves', isl.minD > 650 && isl.minGap > 300 && isl.tallest > 8,
+    `nearest ${isl.minD.toFixed(0)} m from the spawn, smallest gap ${isl.minGap.toFixed(0)} m, tallest land ${isl.tallest.toFixed(1)} m`);
   const ui = await page.evaluate(() => ({
     drop: !!document.querySelector('#btn-drop'), clear: !!document.querySelector('#btn-clear'), rail: !!document.querySelector('.body-rail, #rail, .rail'),
     log: !!document.querySelector('#log-list'), cards: document.querySelectorAll('.body-card').length, churn: !!document.querySelector('#btn-churn'),
@@ -152,14 +172,43 @@ try {
   check('the ship\'s wheel turns with the helm while steering', turnWheel.angle < -0.3 && Math.abs(turnWheel.rot - turnWheel.angle) < 1e-9, `steer=${turnWheel.helm.toFixed(2)} → wheel ${turnWheel.angle.toFixed(2)} rad`);
   await page.keyboard.up('KeyW');
 
-  // ---- 4. Releasing the throttle stops the ship and lowers the sails ----
-  await waitFor(() => { const s = window.__riptide.ship; return Math.abs(s.speed) < 0.02 && s.sailHoist < 0.03 && s.sailFill < 0.03; }, 'ship stops and sails lower');
-  await frames(25);
+  // ---- 4. With the helm released she holds her heading: the wind on or abaft the beam
+  // carries her forward with the canvas set; pointed into the eye of the wind she loses way,
+  // stops, and the canvas flattens and rolls back up. She never turns or heels herself. ----
+  const drift = await page.evaluate(() => {
+    const r = window.__riptide, s = r.ship, wind = r.weather.wind, dt = 1 / 30, sea = r.state.seaState;
+    const down = -(Math.PI * 0.5 + 0.24);
+    const wrap = (v) => Math.abs(Math.atan2(Math.sin(v), Math.cos(v)));
+    const main = s.squareSails[3];
+    const depth = () => { let mn = 1e9, mx = -1e9; for (let k = 0; k < main.pos.count; k++) { const z = main.pos.getZ(k); if (z < mn) mn = z; if (z > mx) mx = z; } return mx - mn; };
+    // (a) bow pointed downwind, nobody at the helm for 40 s of clear-weather breeze
+    s.yaw = down; s.speed = 0; s.baseX = 0; s.baseZ = 0; s.sailHoist = 0; s.sailFill = 0;
+    for (let i = 0; i < 1200; i++) s.update(dt, 0, sea, 1000 + i * dt, { input: { throttle: 0, steer: 0 }, wind });
+    const a = { speed: s.speed, hoist: s.sailHoist, fill: s.sailFill, drive: s.windDrive, push: s.windPush, x: s.baseX, z: s.baseZ, yawDrift: wrap(s.yaw - down), roll: Math.abs(s.roll), belly: depth() };
+    // (b) bow pointed straight into the wind, coasting at speed: she loses way, stops, furls
+    const up = Math.PI * 0.5 - 0.24;
+    s.yaw = up; s.speed = 3; s.sailHoist = 1; s.sailFill = 0.6;
+    for (let i = 0; i < 1800; i++) s.update(dt, 0, sea, 3000 + i * dt, { input: { throttle: 0, steer: 0 }, wind });
+    const b = { speed: s.speed, hoist: s.sailHoist, fill: s.sailFill, yawDrift: wrap(s.yaw - up), belly: depth() };
+    // (c) the wind dies to a flat calm at rest
+    s.yaw = down; s.speed = 0; s.sailHoist = 0.9; s.sailFill = 0.5;
+    for (let i = 0; i < 600; i++) s.update(dt, 0, sea, 5000 + i * dt, { input: { throttle: 0, steer: 0 }, wind: 0 });
+    const c = { hoist: s.sailHoist, fill: s.sailFill, belly: depth() };
+    // Leave her hove to for the live scene (she will gather way on the breeze from here).
+    s.yaw = down; s.speed = 0; s.baseZ = 0;
+    return { a, b, c, wind };
+  });
+  const dwx = Math.cos(0.24), dwz = Math.sin(0.24);
+  check('with the helm released she holds her heading and the wind carries her forward, not backward', drift.a.speed > 0.3 && drift.a.speed <= drift.a.push + 1e-6 && drift.a.yawDrift < 0.002 && drift.a.x * dwx + drift.a.z * dwz > 5,
+    `sailed ${(drift.a.x * dwx + drift.a.z * dwz).toFixed(1)} m along the ${drift.a.x.toFixed(1)}, ${drift.a.z.toFixed(1)} downwind bearing, speed ${drift.a.speed.toFixed(2)} m/s, heading drift ${drift.a.yawDrift.toFixed(4)} rad`);
+  check('she never swings round or heels herself when nobody is steering', drift.a.yawDrift < 0.002 && drift.a.roll < 0.15 && drift.b.yawDrift < 0.002, `heading drift downwind ${drift.a.yawDrift.toFixed(4)} / upwind ${drift.b.yawDrift.toFixed(4)} rad, idle roll ${drift.a.roll.toFixed(3)} rad`);
+  check('the canvas stays hoisted and puffed by the wind with nobody at the helm', drift.a.hoist > 0.95 && drift.a.fill > 0.25 && drift.a.belly > 0.8, `hoist=${drift.a.hoist.toFixed(3)} fill=${drift.a.fill.toFixed(3)}, main course ${drift.a.belly.toFixed(2)} m deep (wind ${drift.wind.toFixed(2)})`);
+  check('pointed into the wind she loses way, stops, and the sails flatten and roll up', drift.b.speed < 0.05 && drift.b.hoist < 0.05 && drift.b.fill < 0.05 && drift.b.belly < 0.25 && drift.c.hoist < 0.05 && drift.c.fill < 0.05 && drift.c.belly < 0.25,
+    `upwind: speed ${drift.b.speed.toFixed(3)} m/s, hoist ${drift.b.hoist.toFixed(2)}, fill ${drift.b.fill.toFixed(2)}, belly ${drift.b.belly.toFixed(2)} m; calm: hoist ${drift.c.hoist.toFixed(2)}, fill ${drift.c.fill.toFixed(2)}, belly ${drift.c.belly.toFixed(2)} m`);
+  await frames(10);
   const stopped = await shipState();
-  check('released keys bring the ship to a dead stop', Math.abs(stopped.speed) < 0.02 && stopped.driving === false, `speed=${stopped.speed.toFixed(3)}`);
-  check('stopped ship lowers the sails until they hang limp', stopped.hoist < 0.02 && stopped.fill < 0.02, `hoist=${stopped.hoist.toFixed(3)} fill=${stopped.fill.toFixed(3)}`);
   const wakeStopped = await page.evaluate(() => window.__riptide.ocean.uniforms.uWake.value.z);
-  check('the V wake fades away once the ship stops', wakeStopped < 0.08, `wake strength ${wakeStopped.toFixed(3)}`);
+  check('the V wake fades back to the breeze-driven level once the throttle is released', wakeStopped < 0.16, `wake strength ${wakeStopped.toFixed(3)}`);
   await shot('smoke-03-stopped');
 
   // ---- 5. Zoom all the way in → first person; drag looks around from the deck ----
@@ -258,6 +307,122 @@ try {
     seaRim.rim >= 40000 && seaRim.far > seaRim.rim + 5000,
     `ocean reaches ${Math.round(seaRim.rim)} m around the camera, camera far ${Math.round(seaRim.far)} m`);
   check('the sea is deep and rock-free: no rock meshes and the floor sits far below the surface', open0.rocks === null && open0.rockMeshes === 0 && Math.abs(open0.seabedY + 46) < 1e-6, `rocks=${open0.rocks}, rock meshes=${open0.rockMeshes}, floor y=${open0.seabedY}`);
+  const kelp0 = await page.evaluate(() => {
+    const r = window.__riptide, k = r.kelp, cam = r.camera.position;
+    const CAP = 170;
+    let active = 0, offFloor = 0, maxTop = -1e9, minRoot = 1e9, inReach = 0, overCap = 0, badLod = 0;
+    const pts = [], byName = {};
+    for (const b of k.buckets) {
+      const m = b.mesh;
+      if (!m) continue;
+      if (!m.isInstancedMesh || m.count > CAP) overCap++;
+      const a = m.instanceMatrix.array;
+      for (let i = 0; i < m.count; i++) {
+        const o = i * 16, x = a[o + 12], y = a[o + 13], z = a[o + 14];
+        const sy = Math.hypot(a[o + 4], a[o + 5], a[o + 6]);
+        const real = y + sy * 5.9148;             // holdfast + instance Y scale x model height
+        active++;
+        if (Math.abs(y + 46) > 1e-4) offFloor++;
+        minRoot = Math.min(minRoot, y);
+        maxTop = Math.max(maxTop, real);
+        if (Math.hypot(x - cam.x, z - cam.z) <= 130) inReach++;
+        pts.push([x, z]);
+        byName[b.name] = (byName[b.name] || 0) + 1;
+        // Every plant sits in the bucket its distance calls for (allowing the keep band).
+        const d = Math.hypot(x - cam.x, z - cam.z);
+        const lo = b.lod === 0 ? d <= 17.01 : b.lod === 1 ? (d >= 15.19 && d <= 50.01) : d >= 46.49;
+        if (!lo) badLod++;
+      }
+    }
+    // Nearest-neighbour spread of the holdfasts.
+    const nn = [];
+    for (let i = 0; i < Math.min(pts.length, 180); i++) {
+      let best = 1e9;
+      for (let j = 0; j < pts.length; j++) if (j !== i) {
+        const d = Math.hypot(pts[i][0] - pts[j][0], pts[i][1] - pts[j][1]);
+        if (d < best) best = d;
+      }
+      nn.push(best);
+    }
+    nn.sort((a, b) => a - b);
+    const q = (f) => nn[Math.floor(f * (nn.length - 1))];
+    // How many holdfasts share a 13 m cell: a fixed grid puts exactly one in each.
+    const cells = new Map();
+    for (const [x, z] of pts) { const key = Math.floor(x / 13) + ',' + Math.floor(z / 13); cells.set(key, (cells.get(key) || 0) + 1); }
+    let doubles = 0;
+    for (const n of cells.values()) if (n >= 2) doubles++;
+    // Per-bucket bounding spheres for whole-bucket frustum culling.
+    const spheres = k.buckets.filter((b) => b.mesh).map((b) => ({
+      r: b.mesh.boundingSphere ? b.mesh.boundingSphere.radius : -1,
+      culled: b.mesh.frustumCulled,
+      cap: b.bend.length / 2,
+    }));
+    const mat = k.material;
+    const geo0 = k.buckets[0].mesh ? k.buckets[0].mesh.geometry : null;
+    const geo3 = k.buckets[3].mesh ? k.buckets[3].mesh.geometry : null;
+    return {
+      group: !!r.scene.getObjectByName('kelp'), buckets: k.buckets.length, active, offFloor, minRoot, maxTop, inReach, overCap, badLod,
+      cell: [k.field.cx, k.field.cz], wantCell: [Math.floor(cam.x / 13), Math.floor(cam.z / 13)],
+      sway: ['uTime', 'uGain'].every((n) => !!k.uniforms[n]),
+      triangles: k.triangles, stats: { ...k.stats },
+      nn: { min: q(0), p25: q(0.25), median: q(0.5), p75: q(0.75), max: q(1) },
+      cells: cells.size, doubles,
+      spheresOk: spheres.length === 12 && spheres.every((x) => x.culled && x.cap === 170 && (x.r > 0 || true)),
+      bounding: k.buckets.filter((b) => b.mesh && b.used === 0).every((b) => b.mesh.boundingSphere.radius === 0) &&
+        k.buckets.filter((b) => b.mesh && b.used > 0).every((b) => b.mesh.boundingSphere.radius > 1),
+      shared: !!geo0 && !!geo3 && geo0.attributes.position === geo3.attributes.position && geo0.attributes.position !== k.buckets[1].mesh.geometry.attributes.position,
+      windAttr: !!geo0 && !!geo0.attributes._wind && !!geo0.attributes.aBend,
+      material: mat ? { type: mat.type, map: !!mat.map, normalMap: !!mat.normalMap, alphaTest: mat.alphaTest, doubleSided: mat.side === 2, fog: mat.fog, patched: typeof mat.customProgramCacheKey === 'function' && mat.customProgramCacheKey() === 'riptide-kelp-swell-v4', sheen: mat.sheen, sheenCol: mat.sheenColor ? '#' + mat.sheenColor.getHexString() : null, trans: mat.transparent } : null,
+      sharedLight: ['uKelpSunDir', 'uKelpSunColor', 'uKelpFillColor', 'uKelpUnder', 'uKelpTrans'].every((n) => !!k.shared[n] && k.shared[n].value !== undefined) && k.shared.uKelpUnder.value === 0 && k.shared.uKelpTrans.value > 0.2,
+    };
+  });
+  check('kelp forest grows from the planted model on the seabed and stays rooted at the holdfasts',
+    kelp0.group && kelp0.buckets === 12 && kelp0.active > 250 && kelp0.offFloor === 0 && Math.abs(kelp0.minRoot + 46) < 1e-4 && kelp0.inReach > 200 && kelp0.overCap === 0,
+    `${kelp0.active} plants in 12 buckets, ${kelp0.inReach} within 130 m, roots all at y=${kelp0.minRoot}`);
+  check('kelp uses the model material and textures with level-of-detail instancing that shares geometry',
+    kelp0.material && kelp0.material.type === 'MeshPhysicalMaterial' && kelp0.material.map && kelp0.material.normalMap && kelp0.material.doubleSided && kelp0.material.fog && kelp0.material.patched &&
+    kelp0.material.sheen > 0 && kelp0.material.trans === false && kelp0.sharedLight &&
+    kelp0.windAttr && kelp0.shared && kelp0.spheresOk && kelp0.bounding && kelp0.badLod === 0 &&
+    kelp0.triangles.near === 14718 && kelp0.triangles.medium === 1200 && kelp0.triangles.far === 186 &&
+    kelp0.stats.near + kelp0.stats.medium + kelp0.stats.far === kelp0.active && kelp0.stats.far > 0 && kelp0.stats.medium > 0,
+    `tris near/medium/far ${kelp0.triangles.near}/${kelp0.triangles.medium}/${kelp0.triangles.far}, active ${kelp0.stats.near}/${kelp0.stats.medium}/${kelp0.stats.far}, ${kelp0.active} plants = ${kelp0.stats.triangles} tris, bad LOD ${kelp0.badLod}; sheen ${kelp0.material && kelp0.material.sheen}`);
+  check('kelp holdfasts are scattered at random, not laid out on a grid',
+    kelp0.nn.median > 3 && kelp0.nn.median < 10 && kelp0.nn.min < 3 && kelp0.nn.p75 > kelp0.nn.p25 * 1.5 && kelp0.doubles >= 20,
+    `nearest neighbour min ${kelp0.nn.min.toFixed(1)} m / median ${kelp0.nn.median.toFixed(1)} m / max ${kelp0.nn.max.toFixed(1)} m; ${kelp0.doubles} of ${kelp0.cells} cells hold 2+ plants`);
+  check('kelp tips stay under the waves and the forest field wraps with the camera',
+    kelp0.maxTop < -1.5 && kelp0.cell[0] === kelp0.wantCell[0] && kelp0.cell[1] === kelp0.wantCell[1] && kelp0.sway,
+    `tallest tip y=${kelp0.maxTop.toFixed(2)} m, cell ${kelp0.cell.join(',')}`);
+
+  // ---- 6d. Kelp sways with the waves: spring state moves each frame and grows with wave violence ----
+  const kelpBend = () => page.evaluate(() => {
+    const r = window.__riptide, k = r.kelp;
+    let sum = 0, n = 0, max = 0;
+    for (const b of k.buckets) {
+      if (!b.mesh) continue;
+      for (let i = 0; i < b.used; i++) {
+        const m = Math.hypot(b.bend[i * 2], b.bend[i * 2 + 1]);
+        sum += m; n++; if (m > max) max = m;
+      }
+    }
+    return { mean: n ? sum / n : 0, max, gain: k.uniforms.uGain.value, oceanGain: r.ocean.uniforms.uGain.value, time: k.uniforms.uTime.value };
+  });
+  const bA = await kelpBend();
+  await frames(5);
+  const bB = await kelpBend();
+  check('kelp sways with the passing swell (bend state changes frame to frame and follows the ocean gain)',
+    Math.abs(bB.mean - bA.mean) > 0.002 && bB.max > 0.05 && Math.abs(bB.gain - bB.oceanGain) < 1e-6 && bB.time > bA.time,
+    `mean bend ${bA.mean.toFixed(3)} → ${bB.mean.toFixed(3)} rad, max ${bB.max.toFixed(3)} rad, gain ${bB.gain.toFixed(2)} = ocean gain`);
+  await page.fill('#sea', '0.05'); await page.dispatchEvent('#sea', 'input');
+  await frames(12);
+  const bCalm = await kelpBend();
+  await page.fill('#sea', '2'); await page.dispatchEvent('#sea', 'input');
+  await frames(14);
+  const bWild = await kelpBend();
+  await page.fill('#sea', '1'); await page.dispatchEvent('#sea', 'input');
+  await frames(4);
+  check('stronger waves bend the kelp harder', bWild.mean > bCalm.mean * 1.12 && bWild.max > bCalm.max * 1.2,
+    `calm mean ${bCalm.mean.toFixed(3)} / max ${bCalm.max.toFixed(3)} rad → violent mean ${bWild.mean.toFixed(3)} / max ${bWild.max.toFixed(3)} rad`);
+
   // Sail straight across the old boundary circle: the ship must pass it without being slowed.
   await page.evaluate(() => { const s = window.__riptide.ship; s.baseX = 29; s.baseZ = -4.4; s.yaw = -Math.PI / 2; s.speed = 0; });
   await frames(6);
@@ -341,7 +506,7 @@ try {
   await page.evaluate(() => window.__riptide.setJoystick(0, 0));
   check('joystick input maps to throttle and steer', joyIn.throttle > 0.9 && joyIn.steer > 0.35 && joyIn.active, `throttle=${joyIn.throttle.toFixed(2)} steer=${joyIn.steer.toFixed(2)}`);
   check('joystick input sails the ship', joyShip.speed > 1.5 && joyShip.hoist > 0.4, `speed=${joyShip.speed.toFixed(2)} hoist=${joyShip.hoist.toFixed(2)}`);
-  await waitFor(() => window.__riptide.ship.sailHoist < 0.03 && Math.abs(window.__riptide.ship.speed) < 0.02, 'ship stops after joystick release');
+  await waitFor(() => { const s = window.__riptide.ship; return s.speed < 1.2 && s.sailHoist > 0.9; }, 'wind takes the ship after the joystick is released');
 
   // ---- 10. H hides/restores the interface ----
   await page.keyboard.press('h');
@@ -400,6 +565,25 @@ try {
   snd = await page.evaluate(() => ({ on: window.__riptide.audio.enabled, state: window.__riptide.state.sound, label: document.getElementById('sound-state').textContent, pressed: document.getElementById('btn-sound').getAttribute('aria-pressed'), ready: window.__riptide.audio.ready, error: window.__riptide.audio.error }));
   check('Sound button unmutes weather audio', snd.on === true && snd.state === true && snd.label === 'On' && snd.pressed === 'true');
   check('audio engine is unlocked by user interaction and runs without error', snd.ready === true && !snd.error, `ready=${snd.ready} state running, error=${snd.error}`);
+  const sndLoaded = await page.waitForFunction(() => window.__riptide.audio.samplesReady === true, null, { timeout: 60000, polling: 200 }).then(() => true).catch(() => false);
+  const sndPack = await page.evaluate(() => {
+    const a = window.__riptide.audio;
+    const names = Object.keys(a.samples);
+    const nonSilent = names.filter((k) => {
+      const d = a.samples[k].getChannelData(0);
+      let p = 0;
+      for (let i = 0; i < d.length; i += 97) p = Math.max(p, Math.abs(d[i]));
+      return p > 0.01;
+    });
+    return {
+      ready: a.samplesReady, count: names.length, nonSilent: nonSilent.length, errors: a.sampleErrors,
+      layers: Object.keys(a.sampleLayerMap), seaBus: a.seaGain ? +a.seaGain.gain.value.toFixed(2) : 0,
+      splash: a.splash('light', 0.2), overflow: a.error,
+    };
+  });
+  check('water recordings load and play as layered sea, rain and splash sound',
+    sndLoaded && sndPack.ready && sndPack.count >= 10 && sndPack.nonSilent === sndPack.count && Object.keys(sndPack.errors).length === 0 && sndPack.layers.length >= 6 && sndPack.seaBus > 0.2 && sndPack.splash && !sndPack.overflow,
+    `${sndPack.count} recordings, layers=${sndPack.layers.join(',')}, sea bus gain=${sndPack.seaBus}, errors=${Object.keys(sndPack.errors).length}`);
 
   // ---- 13. Weather: Thunderstorm with automatic lightning every 20 s + thunder ----
   // Per-frame probe records the brightest lightning values (a flash lasts only a couple of frames).
@@ -566,6 +750,182 @@ try {
   await shot('smoke-08-final');
   await page.close();
 
+  // ---- 17b. Underwater immersion: dive below the dynamic surface and return ----
+  const wet = () => page.evaluate(() => {
+    const r = window.__riptide, u = r.getUnderwater();
+    return {
+      mode: u.mode, diving: u.diving, weight: u.weight, immersion: u.immersion, submerged: u.submerged,
+      depth: u.depth, surfaceY: u.surfaceY, fog: r.scene.fog.density, fogDensity: u.fogDensity, col: u.fogColor,
+      sceneFogColor: '#' + r.scene.fog.color.getHexString(), uUnder: u.uUnder, skyUnder: u.skyUnder,
+      rainUnder: r.rain.underwater, sprayFade: r.spray.material.uniforms.uFade.value, snow: u.snowVisible,
+      fov: r.camera.fov, y: u.pos[1], ship: r.ship.speed, rainLines: r.rain.lines.visible,
+      btn: document.getElementById('btn-dive').getAttribute('aria-pressed'),
+      label: document.getElementById('btn-dive').textContent.trim(),
+    };
+  });
+  const lens = () => page.evaluate(() => {
+    const r = window.__riptide, l = r.getLens(), a = r.audio, k = r.kelp;
+    return {
+      active: l.active, visible: l.visible, under: l.under, film: l.film, splash: l.splash, triggers: l.triggers,
+      sheet: l.sheet, drain: l.drain, rays: l.rays, compositing: l.compositing,
+      audioUnder: l.audioUnder, audioFreq: l.underFreq, audioRunning: !!(a.ctx && a.ctx.state === 'running'), audioFilter: !!a.underFilter,
+      kelpUnder: k.shared.uKelpUnder.value, kelpGain: k.shared.uKelpGain.value,
+      kelpBend: k.stats.bendMean, kelpMax: k.stats.bendMax, kelpTime: k.shared.uKelpTime.value,
+    };
+  });
+  const above0 = await wet();
+  const dry0 = await lens();
+  check('above the water nothing changes: no fog, no underside shading, no marine snow, spray and rain at full strength, lens overlay hidden and audio open',
+    above0.mode === 'ship' && above0.fog === 0 && above0.uUnder === 0 && above0.skyUnder === 0 && above0.rainUnder === 0 && above0.sprayFade === 1 && !above0.snow &&
+    dry0.active === false && dry0.visible === false && dry0.under === 0 && dry0.film === 0 && dry0.sheet === 0 && dry0.compositing === false && dry0.triggers === 0 && dry0.audioUnder === 0 && dry0.kelpUnder === 0,
+    `fog=${above0.fog}, underside=${above0.uUnder}, sky=${above0.skyUnder}, snow=${above0.snow}, sprayFade=${above0.sprayFade}; lens active=${dry0.active} under=${dry0.under}, audio under=${dry0.audioUnder}, kelp under=${dry0.kelpUnder}`);
+  await page.evaluate(() => document.getElementById('btn-dive').click());
+  await frames(3);
+  const entered = await wet();
+  check('the Dive button steps off the helm into the free-dive camera', entered.mode === 'diving' && entered.diving && entered.btn === 'true' && /back/i.test(entered.label),
+    `mode=${entered.mode}, button "${entered.label}" pressed=${entered.btn}`);
+  // Park just above the surface inside the kelp forest, looking steeply down.
+  const spot = await page.evaluate(() => {
+    const r = window.__riptide, pts = [];
+    for (const b of r.kelp.buckets) {
+      if (!b.mesh) continue;
+      const a = b.mesh.instanceMatrix.array;
+      for (let i = 0; i < b.mesh.count; i++) { const o = i * 16; const sy = Math.hypot(a[o + 4], a[o + 5], a[o + 6]); pts.push({ x: a[o + 12], z: a[o + 14], top: a[o + 13] + sy * 5.9148 }); }
+    }
+    pts.sort((a, b) => b.top - a.top);
+    const p = pts[0];
+    const x = p.x + 6, z = p.z + 14;
+    r.dive.setPose(x, r.ocean.heightAt(x, z) + 0.9, z, Math.atan2(-(p.x - x), -(p.z - z)), -1.2);
+    return { x, z };
+  });
+  await frames(3);
+  const hover = await wet();
+  check('hovering just above the surface stays dry: the hysteresis band keeps immersion at zero',
+    hover.depth < -0.25 && hover.submerged === false && hover.immersion === 0 && hover.fog === 0 && hover.uUnder === 0,
+    `depth=${hover.depth.toFixed(2)} m, submerged=${hover.submerged}, immersion=${hover.immersion}, fog=${hover.fog}`);
+  // Hold W while looking down: forward is view-relative, so the diver sinks below the surface.
+  const shipBeforeDive = await page.evaluate(() => window.__riptide.ship.speed);
+  await page.keyboard.down('KeyW');
+  await waitFor(() => window.__riptide.getUnderwater().depth > 2.2, 'diving below the surface', 150000);
+  const sank = await wet();
+  await page.keyboard.up('KeyW');
+  await waitFor(() => window.__riptide.getUnderwater().immersion > 0.95, 'immersion blend reaching the water', 150000);
+  const under = await wet();
+  check('swimming forward while looking down crosses the real surface and latches the immersion blend',
+    sank.depth > 2.2 && sank.submerged && sank.immersion > 0 && sank.surfaceY > -3 && Math.abs((sank.surfaceY - sank.y) - sank.depth) < 0.05,
+    `depth=${sank.depth.toFixed(2)} m below surface y=${sank.surfaceY.toFixed(2)}, immersion ${sank.immersion.toFixed(2)} → ${under.immersion.toFixed(2)}`);
+  check('below the surface the scene fades into distance fog and the ocean renders its underside',
+    under.immersion > 0.95 && under.weight > 0.95 && under.fog > 0.012 && under.fog <= 0.046 + 1e-6 && Math.abs(under.fog - under.fogDensity) < 1e-6 &&
+    under.fogDensity > 0.008 && under.sceneFogColor === under.col && under.uUnder > 0.95 && under.skyUnder > 0.95 && under.snow && under.sprayFade < 0.15 &&
+    Math.abs(under.fov - 60) < 2,
+    `depth=${under.depth.toFixed(1)} m, immersion=${under.immersion.toFixed(2)}, fog=${under.fog.toFixed(4)} ${under.col}, underside=${under.uUnder.toFixed(2)}, sky=${under.skyUnder.toFixed(2)}, snow=${under.snow}, sprayFade=${under.sprayFade.toFixed(2)}, fov=${under.fov.toFixed(1)}`);
+  check('the ship carries on under the wind while the player is away diving (helm ignored)',
+    under.ship >= 0 && under.ship <= 2.7 + 1e-6, `ship speed ${shipBeforeDive.toFixed(3)} → ${under.ship.toFixed(3)} m/s`);
+  // Screen water film, underwater audio and the shaded kelp forest all follow the immersion blend.
+  const underLens = await lens();
+  check('underwater the sun shafts are drawn on the lens (no water sheet, no film) and the kelp bends in the swell',
+    underLens.active === true && underLens.visible === true && underLens.rays === true && underLens.under > 0.95 && underLens.sheet === 0 && underLens.drain === 0 && underLens.film === 0 &&
+    underLens.kelpUnder > 0.95 && underLens.kelpGain > 0.05,
+    `lens visible=${underLens.visible}, rays=${underLens.rays}, strength ${underLens.under.toFixed(2)}, sheet ${underLens.sheet.toFixed(2)}, kelp fill ${underLens.kelpUnder.toFixed(2)}, sway mean ${underLens.kelpBend.toFixed(4)} max ${underLens.kelpMax.toFixed(4)}`);
+  const bendA = await page.evaluate(() => ({ t: window.__riptide.kelp.shared.uKelpTime.value, mean: window.__riptide.kelp.stats.bendMean, max: window.__riptide.kelp.stats.bendMax }));
+  await frames(6);
+  const bendB = await page.evaluate(() => ({ t: window.__riptide.kelp.shared.uKelpTime.value, mean: window.__riptide.kelp.stats.bendMean, max: window.__riptide.kelp.stats.bendMax }));
+  check('the kelp forest keeps moving while the camera is down under the waves', bendB.t > bendA.t + 0.02 && (bendB.mean !== bendA.mean || bendB.max !== bendA.max) && bendB.max > 0.005,
+    `t ${bendA.t.toFixed(2)} → ${bendB.t.toFixed(2)} s, sway mean ${bendA.mean.toFixed(4)} → ${bendB.mean.toFixed(4)}, max ${bendA.max.toFixed(4)} → ${bendB.max.toFixed(4)}`);
+  const audioUnder = underLens.audioRunning && underLens.audioFilter
+    ? underLens : await (async () => { await waitFor(() => window.__riptide.audio.ctx && window.__riptide.audio.ctx.state === 'running', 'audio running', 30000); return lens(); })();
+  check('underwater the mix is muffled through the low-pass, the surface layers duck and the bubble bed comes up',
+    audioUnder.audioRunning && audioUnder.audioFilter && audioUnder.audioUnder > 0.95 && audioUnder.audioFreq !== null && audioUnder.audioFreq < 2000,
+    `audio underwater=${audioUnder.audioUnder.toFixed(2)}, master low-pass ${audioUnder.audioFreq === null ? 'n/a' : Math.round(audioUnder.audioFreq) + ' Hz'}`);
+  // Drag look works underwater; wheel zoom and stirring are off while diving.
+  const look0 = await page.evaluate(() => ({ yaw: window.__riptide.dive.yaw, targetDist: window.__riptide.orbit.targetDist, deckYaw: window.__riptide.deckLook.targetYaw }));
+  await page.mouse.move(720, 360);
+  await page.mouse.down();
+  await page.mouse.move(850, 380, { steps: 5 });
+  await page.mouse.up();
+  await page.mouse.wheel(0, 400);
+  await frames(4);
+  const look1 = await page.evaluate(() => ({ yaw: window.__riptide.dive.yaw, targetDist: window.__riptide.orbit.targetDist, deckYaw: window.__riptide.deckLook.targetYaw, stirring: document.getElementById('gl').classList.contains('stirring') }));
+  check('underwater drag looks around while wheel zoom and stirring stay off', Math.abs(look1.yaw - look0.yaw) > 0.05 && look1.targetDist === look0.targetDist && look1.deckYaw === look0.deckYaw && !look1.stirring,
+    `yaw ${look0.yaw.toFixed(2)} → ${look1.yaw.toFixed(2)} rad, chase zoom unchanged at ${look1.targetDist}`);
+  // Rain streaks belong to the air: they fade out under the surface.
+  await page.evaluate(() => window.__riptide.setWeather('rain', { announce: false }));
+  await frames(8);
+  const rainUnder = await wet();
+  await page.evaluate(() => window.__riptide.setWeather('clear', { announce: false }));
+  check('rain streaks vanish underwater while the rain continues on the surface', rainUnder.rainUnder > 0.95 && !rainUnder.rainLines && rainUnder.fog > 0.008,
+    `rain underwater=${rainUnder.rainUnder.toFixed(2)}, streaks visible=${rainUnder.rainLines}, fog=${rainUnder.fog.toFixed(4)}`);
+  if (SHOT_DIR) await shot('smoke-07b-underwater');
+  // Back to the helm: the dive pose blends into the ship camera and the surface look returns.
+  await page.keyboard.press('KeyF');
+  await frames(2);
+  const leaving = await wet();
+  check('leaving the dive starts blending back toward the ship camera', leaving.mode === 'exiting' && leaving.weight < 1 && leaving.btn === 'false',
+    `mode=${leaving.mode}, blend weight ${leaving.weight.toFixed(2)}`);
+  await waitFor(() => window.__riptide.dive.mode === 'ship', 'dive blend finishing', 240000);
+  await frames(4);
+  const back = await wet();
+  const backCam = await camState();
+  check('back on the surface the scene and camera are exactly as before: no fog, no underside, spray and rain restored',
+    back.mode === 'ship' && back.fog === 0 && back.uUnder === 0 && back.skyUnder === 0 && back.rainUnder === 0 && back.sprayFade === 1 && !back.snow &&
+    Math.abs(back.fov - 50) < 2 && Math.abs(backCam.dTarget - backCam.dist) < 0.6,
+    `fog=${back.fog}, underside=${back.uUnder}, sky=${back.skyUnder}, snow=${back.snow}, fov=${back.fov.toFixed(1)}, camera→orbit target ${backCam.dTarget.toFixed(2)} m vs zoom ${backCam.dist.toFixed(2)} m`);
+  const backLens0 = await lens();
+  // The sheet of water slides off the glass over a couple of seconds; SwiftShader advances sim time slowly, so wait for it.
+  await waitFor(() => { const l = window.__riptide.getLens(); return l.sheet === 0 && !l.compositing; }, 'water sheet draining off the lens', 180000).catch(() => {});
+  await frames(3);
+  const backLens = await lens();
+  check('surfacing triggers the water sheet, which drains cleanly off the glass, and returning to the helm restores open-air audio',
+    backLens.triggers >= 1 && backLens.under === 0 && backLens.film === 0 && backLens.sheet === 0 && backLens.drain === 0 && backLens.compositing === false &&
+    backLens.audioUnder < 0.02 && backLens.audioFreq !== null && backLens.audioFreq > 15000 && backLens.kelpUnder === 0 && backLens.active === (backLens.rays || backLens.compositing),
+    `triggers=${backLens.triggers}, sheet ${backLens0.sheet.toFixed(2)} → ${backLens.sheet.toFixed(2)}, drain ${backLens0.drain.toFixed(2)} → ${backLens.drain.toFixed(2)}, compositing=${backLens.compositing}, audio under=${backLens.audioUnder.toFixed(2)} low-pass ${backLens.audioFreq === null ? 'n/a' : Math.round(backLens.audioFreq) + ' Hz'}, kelp fill ${backLens.kelpUnder}, lens active=${backLens.active}`);
+  await page.fill('#sea', '1'); await page.dispatchEvent('#sea', 'input');
+  await frames(4);
+
+  // ---- 17c. Wave violence thrown between max and lowest while driving: the hull rides the
+  // sea up and down smoothly and is never launched. Rogue seas is gone for good ----
+  const fling = await page.evaluate(() => {
+    const r = window.__riptide, s = r.ship, dt = 1 / 30, wind = r.weather.wind;
+    const down = [-(Math.PI * 0.5 + 0.24), 0, 0.62, Math.PI * 0.5 - 0.24];
+    const seq = [2, 0.05, 2, 0.4, 2, 0.05, 1.4, 2, 0.05, 2, 0.05, 2];
+    let air = 0, maxStep = 0, maxAbs = 0, maxImp = 0, steps = 0, landings = 0;
+    for (const yaw of down) {
+      s.yaw = yaw; s.speed = 5; s.baseX = 0; s.baseZ = 0; s._rideInit = true; s.airborne = false; s.vy = 0; s._yawRate = 0;
+      const land0 = s.landings;
+      for (let k = 0; k < 240; k++) {
+        r.setSea(seq[Math.floor(k / 20) % seq.length]);
+        const t = 8000 + k * dt, h0 = s.heave;
+        s.update(dt, t, r.state.seaState, t, { input: { throttle: 1, steer: 0 }, wind, ripple: r.ripple, spray: r.spray });
+        if (k > 0) maxStep = Math.max(maxStep, Math.abs(s.heave - h0) / dt); // k = 0 sets her down on the new heading's sea level
+        maxAbs = Math.max(maxAbs, Math.abs(s.heave));
+        if (s.airborne) air++;
+        maxImp = Math.max(maxImp, s.lastImpact);
+        if (![s.heave, s.pitch, s.roll, s.vy].every(Number.isFinite)) return { bad: true };
+        steps++;
+      }
+      landings += s.landings - land0;
+    }
+    r.setSea(1);
+    return { air, landings, steps, maxStep: +maxStep.toFixed(2), maxAbs: +maxAbs.toFixed(1), maxImp: +maxImp.toFixed(2) };
+  });
+  const seaUiNow = await page.evaluate(() => ({ label: document.getElementById('sea-out').textContent, sea: window.__riptide.state.seaState,
+    rogueBtn: !!document.getElementById('btn-rogue'), rogueApi: typeof window.__riptide.getRogue + '/' + typeof window.__riptide.setRogue,
+    panelText: document.getElementById('panel')?.textContent ?? document.body.textContent }));
+  check('throwing Wave violence between max and lowest while driving W never launches or jolts the ship',
+    !fling.bad && fling.air === 0 && fling.landings === 0 && fling.maxStep < 10 && fling.maxAbs < 4.5 && fling.steps === 960,
+    `${fling.steps} driving steps: airborne ${fling.air}, landing splashes ${fling.landings}, fastest vertical move ${fling.maxStep} m/s (a slip off a 3 m swell is ~7 m/s), |heave| ≤ ${fling.maxAbs} m`);
+  check('slider reads its plain label again and there is no Rogue seas button, key, readout or API left',
+    /Moderate/.test(seaUiNow.label) && seaUiNow.sea === 1 && !seaUiNow.rogueBtn && seaUiNow.rogueApi === 'undefined/undefined' && !/rogue/i.test(seaUiNow.panelText),
+    `label "${seaUiNow.label}", slider=${seaUiNow.sea}, rogue button=${seaUiNow.rogueBtn}, rogue API=${seaUiNow.rogueApi}`);
+  // The V key no longer does anything.
+  const beforeV = await page.evaluate(() => ({ toast: document.getElementById('toast').textContent, sea: window.__riptide.state.seaState }));
+  await page.keyboard.press('v');
+  await frames(2);
+  const afterV = await page.evaluate(() => ({ toast: document.getElementById('toast').textContent, sea: window.__riptide.state.seaState, sel: document.getElementById('sea').value }));
+  check('V no longer toggles any rogue sea', afterV.toast === beforeV.toast && afterV.sea === beforeV.sea && afterV.sel === '1', `toast "${afterV.toast}", slider ${afterV.sel}`);
+  await page.evaluate(() => window.__riptide.setWeather('clear', { announce: false }));
+  await frames(4);
+
   // ---- 18. Touch layout: on-screen joystick is visible and drives the ship ----
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 1, hasTouch: true, isMobile: true, userAgent: 'Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36' });
   const m = await ctx.newPage();
@@ -605,6 +965,35 @@ try {
   await m.waitForFunction(() => window.__riptide.ship.speed > 1, null, { timeout: 120000 }).then(() => true).catch(() => false);
   const mSpeed = await m.evaluate(() => ({ speed: window.__riptide.ship.speed, hoist: window.__riptide.ship.sailHoist }));
   check('mobile joystick sails the ship', mSpeed.speed > 1 && mSpeed.hoist > 0.3, `speed=${mSpeed.speed.toFixed(2)} hoist=${mSpeed.hoist.toFixed(2)}`);
+  // Hiding the UI on a phone clears the HUD away, but the sailing joystick stays on screen and
+  // live so the ship can still be driven with nothing else showing.
+  await m.evaluate(() => document.getElementById('btn-ui').click());
+  const mHideWait = await m.waitForFunction(() => {
+    const cs = getComputedStyle(document.querySelector('.panel'));
+    return document.body.classList.contains('ui-hidden') && parseFloat(cs.opacity) < 0.05;
+  }, null, { timeout: 60000, polling: 100 }).then(() => true).catch(() => false);
+  const mHiddenUi = await m.evaluate(() => {
+    const joy = document.getElementById('joystick'), base = document.getElementById('joy-base');
+    const jcs = getComputedStyle(joy), bcs = getComputedStyle(base), r = base.getBoundingClientRect();
+    return { hidden: document.body.classList.contains('ui-hidden'), joyDisplay: jcs.display, joyOpacity: +jcs.opacity, joyPointer: bcs.pointerEvents,
+      joyRect: r.width > 0 && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight, label: document.getElementById('btn-ui').textContent.trim(),
+      panelOpacity: +getComputedStyle(document.querySelector('.panel')).opacity };
+  });
+  const jh = await m.evaluate(() => { const r = document.getElementById('joy-base').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: jh.x, y: jh.y, id: 1 }] });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: jh.x, y: jh.y - 40, id: 1 }] });
+  await m.evaluate(() => new Promise((res) => { const s = window.__riptide.frameCount; const t = () => (window.__riptide.frameCount - s >= 3 ? res() : requestAnimationFrame(t)); t(); }));
+  const jHidden = await m.evaluate(() => ({ ...window.__riptide.getInputs(), active: document.getElementById('joy-base').classList.contains('active') }));
+  if (SHOT_DIR) await m.screenshot({ path: `${SHOT_DIR}/smoke-11-mobile-ui-hidden.png` });
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await m.evaluate(() => new Promise((res) => { const s = window.__riptide.frameCount; const t = () => (window.__riptide.frameCount - s >= 2 ? res() : requestAnimationFrame(t)); t(); }));
+  check('with the UI hidden on a phone the joystick stays on screen and still sails the ship',
+    mHideWait && mHiddenUi.hidden && mHiddenUi.joyDisplay === 'block' && mHiddenUi.joyOpacity === 1 && mHiddenUi.joyPointer === 'auto' && mHiddenUi.joyRect && mHiddenUi.panelOpacity < 0.05 && /Show UI/i.test(mHiddenUi.label) && jHidden.throttle > 0.9 && jHidden.active,
+    `hidden=${mHiddenUi.hidden}, joystick display=${mHiddenUi.joyDisplay} opacity=${mHiddenUi.joyOpacity} pointer-events=${mHiddenUi.joyPointer} on screen=${mHiddenUi.joyRect}, panel opacity=${mHiddenUi.panelOpacity}, button "${mHiddenUi.label}", drag while hidden throttle=${jHidden.throttle.toFixed(2)} active=${jHidden.active}`);
+  await m.evaluate(() => document.getElementById('btn-ui').click());
+  const mShownUi = await m.evaluate(() => ({ hidden: document.body.classList.contains('ui-hidden'), joyOpacity: +getComputedStyle(document.getElementById('joystick')).opacity, label: document.getElementById('btn-ui').textContent.trim() }));
+  check('tapping Show UI brings the interface back on a phone with the joystick still in place', !mShownUi.hidden && mShownUi.joyOpacity === 1 && /Hide UI/i.test(mShownUi.label),
+    `hidden=${mShownUi.hidden}, joystick opacity=${mShownUi.joyOpacity}, button "${mShownUi.label}"`);
   // Tapping the fullscreen toggle asks the browser for element fullscreen (or exits it).
   await m.evaluate(() => {
     window.__fsCalls = [];

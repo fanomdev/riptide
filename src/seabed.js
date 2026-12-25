@@ -6,10 +6,15 @@ import { SEABED_Y } from './waves.js';
  * Deep seabed. There are no rocks or shallows: the floor sits far below the surface
  * and simply follows the camera across the open map.
  */
-export function createSeabed(scene) {
+export function createSeabed(scene, light = null) {
+  // The shared water-column light drives the god-ray lanes on the floor. It brings the
+  // time and sun direction with it; a private fallback keeps the seabed working alone.
   const uniforms = {
-    uTime: { value: 0 },
-    uSunDir: { value: new THREE.Vector3(0, 0.4, -1) },
+    uTime: light ? light.uTime : { value: 0 },
+    uSunDir: light ? light.uSunDir : { value: new THREE.Vector3(0, 0.4, -1) },
+    uSurfaceY: light ? light.uSurfaceY : { value: 0 },
+    uPattern: light ? light.uPattern : { value: 0 },
+    uCausticMode: light ? light.uCausticMode : { value: 0 },
     uSunColor: { value: new THREE.Color('#ffe3bd') },
     uSunPower: { value: 8 },
     uHorizon: { value: new THREE.Color('#b6dbef') },

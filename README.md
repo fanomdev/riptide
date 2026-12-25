@@ -1,8 +1,12 @@
 # Riptide — interactive ocean study
 
-A code-only three.js / WebGL ocean you can sail: no textures, models, images or audio files are
-loaded. Sky, clouds, sun shafts, waves, weather, rain, lightning, thunder, seabed, the tall ship
-and her sails are all generated at runtime.
+A three.js / WebGL ocean you can sail and dive into. The sky, clouds, sun shafts, waves, weather,
+rain, lightning, seabed, the tall ship and her sails are generated at runtime from code. The
+kelp forest is grown from a bundled plant model (`public/models/`) with two lighter distance
+levels simplified from it; the bundled assets are that model (with its compressed textures and
+the decoder in `public/basis/`), the compact water recordings that voice the sea, rain and
+splashes (`public/sounds/`), and the baked height fields the random islands are shaped from
+(`public/models/island-seeds.json`).
 
 ## Run
 
@@ -14,6 +18,10 @@ npm run build    # production bundle in dist/
 
 `npm test` runs `tests/smoke.mjs` in headless Chrome against the dev server (start `npm run dev` first).
 
+The island height fields are regenerated offline with `tools/island-generator.html` (open it through
+the dev server, e.g. `/tools/island-generator.html?seeds=11,29,47,83,131,199,263,331`). Add
+`?islands=<number>` to the game URL to lay out a different archipelago from the same fields.
+
 ## Controls
 
 | Action | Mouse / touch | Keyboard |
@@ -22,13 +30,16 @@ npm run build    # production bundle in dist/
 | Steer | Joystick left / right | `A` / `D` or `←` / `→` |
 | Look from the deck / orbit the ship | Drag | — |
 | Zoom | Scroll / pinch (all the way in = first person on deck) | — |
+| Dive below the surface / return to the helm | Dive button in the dock | `F` |
+| Swim (while diving) | Joystick (up = where you look, sideways = strafe) | `W` `A` `S` `D` / arrows — move where you look (looking down + forward descends); `Q` / `E` straight down / up; hold `Shift` to sprint |
+| Look around underwater | Drag | — |
 | Stir ripples | Shift + drag the water | `Shift + S` (same as Churn) |
 | Churn the water | Churn button | `Shift + S` |
 | Weather (Clear / Rain / Storm) | Conditions panel → Clear · Rain · Storm | `T` cycles |
 | Mute / unmute weather sound | Sound button in Conditions panel | `M` |
 | Trigger a lightning strike (any weather) | — | `L` |
-| Recentre view (back to the 3D chase view) | — | `R` |
-| Hide interface | Hide UI button | `H` |
+| Recentre view (back to the 3D chase view); leaves the dive if diving | — | `R` |
+| Hide interface | Hide UI button (the joystick stays on screen so you can still sail) | `H` |
 | Fullscreen (phones / touch screens) | Fullscreen button beside Hide UI | — |
 
 ## Sailing the ship
@@ -40,13 +51,26 @@ ocean surface sampled at the hull. The hull is painted with a procedural strake 
 wales, an ochre gun strake, a cream boot-top and a copper-sheathed bottom).
 
 - **Throttle and steering.** `W`/`S` (or the joystick's up/down) set forward and reverse throttle;
-  `A`/`D` steer. Steering authority grows with speed and reverses when backing up, and releasing
-  the keys brakes the ship to a dead stop.
-- **Sails answer the wind and the ship's motion.** Under way, the seven square sails slide up
-  their masts, the gaff spanker and two jibs fill, and every cloth panel billows and flutters with
-  the weather's wind strength. The canvas's belly and flutter grow with boat speed. When the ship
-  slows to a stop the yards drop, the cloth gathers into folds against the yards and the sails
-  hang limp. A masthead flag streams downwind.
+  `A`/`D` steer. Steering authority grows with speed and reverses when backing up. The throttle
+  always overrides the wind: release both keys and the ship is handed back to the breeze.
+- **Sails answer the wind, not just the throttle.** Canvas goes up as soon as there is any breeze
+  and fills with the weather's wind strength, even with nobody at the helm: the seven square
+  sails slide up their masts, the gaff spanker and two jibs fill, and every cloth panel bellies
+  out and breathes — a slow swell of pressure through the cloth with a quicker ripple riding on
+  it, the depth growing with wind strength and with the wind on the quarter. Each square sail
+  hangs like a bag from its yard: pinned along the yard and at the sheeted clews, deepest low
+  down, its foot sagging and carried forward on the wind, with the yards braced round toward the
+  wind when it comes on the beam. The spanker and jibs belly out to leeward whichever way the
+  wind lies. With the wind ahead of the beam the canvas falls slack and luffs instead of filling.
+  In a flat calm at rest the yards drop, the cloth flattens, gathers into folds against the yards
+  and the sails hang limp. A masthead flag streams downwind.
+- **She keeps her heading and lets the wind drive her.** With the helm amidships she holds the
+  course she was on — she never swings round or heels herself — and the wind pushes her along her
+  bow in proportion to how far it lies astern: a gentle walk on a clear day, a real passage in
+  rain, better than 2.5 m/s in a thunderstorm. Square sails cannot claw upwind, so pointed into
+  the eye of the wind she loses way, stops, and the canvas flattens, gathers into folds and rolls
+  back up; it hoists and fills again as soon as there is a breeze on or abaft the beam, or a hand
+  on the throttle. A hand on the throttle or rudder takes over immediately.
 - **Ship's wheel.** The wheel at the helm turns as you steer (more the faster you are going) and
   also leans on its own toward the wind's direction in the ship's frame, with a slow left–right
   swing riding on top — so it is always moving, even at rest, and shifts as the ship comes about
@@ -74,6 +98,47 @@ wales, an ochre gun strake, a cream boot-top and a copper-sheathed bottom).
   camera — well past the horizon from every camera height — and the far sea melts into the
   horizon haze, so there is no visible rim or edge in any direction. The seabed is far below the
   surface (46 m) and has no rocks or shallows.
+- **Random islands.** Eight islands ring the starting water at random bearings and distances
+  between 720 m and 2300 m from the spawn, with at least 380 m of open water between any two
+  coastlines, so every landfall is a proper voyage; each has its own radius, rotation, height gain
+  and seed. Their height
+  fields are baked offline from an island noise generator (`tools/island-generator.html`) into
+  `public/models/island-seeds.json`; at load time `src/islands.js` shapes each field into a real
+  island with a radial falloff and a lobed coastline, and meshes it as a light polar grid with
+  vertex-coloured sand, grass and rock lit by the scene's own sun, hemisphere light and fog, so
+  islands sit in the same light and underwater haze as the ship. They rise from the waves as
+  sandy beaches with grassy hills and rocky steep faces and dissolve into the horizon haze in the
+  distance. The hull is kept off the beach: reaching an island's shore stops her into open water.
+  The layout is fixed for a given map seed (`?islands=<number>` picks another), so it stays put
+  between reloads.
+- **Kelp forest.** The seabed carries a kelp forest grown from the bundled kelp plant model
+  (`src/vegetation/kelp.js`, `src/vegetation/kelpModel.js`): every plant is an instance of that
+  model rooted on the floor at 46 m, 30–43 m tall, textured with its own colour and normal maps.
+  The forest is scattered at random rather than laid out on a grid: the world is divided into
+  13 m cells in an 18 × 18 window around the camera, and each cell holds a random 0, 1 or 2
+  plants at random spots inside it, with independent random height, girth, spin and sway timing —
+  so there are no rows to read, occasional open sand, and pairs or small clumps. Placement is
+  seeded by world position, so the forest stays fixed in the world and slides seamlessly as you
+  sail or dive. Plants are grouped into four world-fixed sectors and three levels of detail
+  (full model near, a simplified 1,200-triangle plant at middle distance, a 186-triangle plant
+  far away, switched with a small keep band so nothing flickers); each sector/level is one
+  `InstancedMesh` sharing that level's geometry and the one material, with its own bounding sphere
+  for frustum culling.
+
+  Every plant moves with the water. A per-plant damped spring on the CPU integrates the slope and
+  lift of the same shared swell field that draws the ocean surface at the plant's holdfast, and
+  the vertex stage adds the immediate swell response so the plant leans with each passing crest;
+  a delayed secondary term samples the swell a moment earlier (later toward the tips and for
+  outer fronds) so the upper blades trail the stipe. Both are weighted by the model's own wind
+  weights, which are zero at the holdfast, so roots stay planted while the tops swing. Stronger
+  waves give stronger slope and lift, so heavier seas bend the forest harder. On top of the
+  swell, a slow sweeping current drifts the whole forest from side to side and each frond
+  flutters on its own clock, so the plants keep moving even in the still water near the seabed.
+  The plant material is still the model's own lit material, extended so each plant's colour
+  drifts slightly in value and olive tint, sunlight glows through thin fronds when the sun sits
+  behind them, a soft down-welling fill lights the forest while the camera is under water (zero
+  above the surface, so the surface look is unchanged), and a faint wet sheen catches the low
+  sun along the fronds. The forest takes the same fog and lightning flash as everything else.
 - **Fullscreen on phones.** On touch screens and narrow windows a Fullscreen button appears next
   to Hide UI; it asks the browser for element fullscreen, flips its label to Exit full, and fits
   the renderer to the new viewport. Browsers that do not offer element fullscreen simply do not
@@ -88,6 +153,49 @@ and the camera turns with the hull as she sails (trailing the heading slightly t
 (yaw and pitch, clamped so you cannot flip over). The deck eye is locked to the hull, so it heaves,
 pitches and rolls with the ship. `R` returns to the 3D home view and resets both look directions.
 
+### Diving
+
+The **Dive** button in the dock (or `F`) leaves the helm for a free-dive camera that starts from
+wherever the camera is right now. Drag to look around (pitch up to almost straight up or down),
+and move relative to your view: `W` / the joystick's up drives along the gaze, so looking down and
+pushing forward sinks you under the surface; `A` / `D` strafe; `Q` / `E` go straight down / up;
+`Shift` sprints. The eye never passes through the sea floor, so the deepest it goes is just above
+the kelp holdfasts. The ship is not gone while you dive — she keeps sailing on the wind, drifting
+on the swell and falling off downwind while ignoring the helm until you return. Pressing `F` again (or the dock button, or `R`) swims back up
+and blends the camera smoothly into the ship camera at her current pose.
+
+Immersion is measured against the real, moving surface directly above the eye (the same wave
+sampled by the hull), with a small hysteresis band around the waterline and a damped blend, so
+passing through a wave at the surface does not flicker. Below the water (`src/underwater.js`):
+
+- **Depth fog and colour.** The scene fades into a thick distance-based blue-green haze whose
+  density depends on Water clarity and storm darkness; the sea is deliberately dense, so the kelp
+  and reef read within a short swim of the eye and then dissolve into the teal long before the
+  edge of the forest. Above the water the fog density is zero, so the surface look is unchanged.
+  The fog is ordinary scene fog, so the ship, kelp, fish, islands and any PBR surface fade into it
+  without post-processing.
+- **The surface from below.** The ocean shader switches to its underside when the eye is under: a
+  clear window overhead showing the real sky, sun, clouds and the ship's hull from below, tinted
+  aqua and fading to an opaque deep mirror only at the grazing horizon; no surface ripple pattern
+  is drawn on the underside. The planar reflection pass is skipped while underwater.
+- **The water column.** The sky dome keeps the real sky above the waterline while under (so the
+  sun and clouds show through the window), with a blue underwater tint elsewhere; sun shafts
+  slant down along the sun's azimuth as broad sheets and thin streaks and carry on to the seabed;
+  fine marine snow drifts around the camera in world space, rain streaks and spray droplets fade
+  out, and the sun, sky and lightning flash keep lighting the scene so the forest stays readable
+  down to the seabed.
+- **Light on the lens.** A screen overlay (`src/cameraLens.js`) follows the immersion blend. While
+  the camera is under water, soft sun shafts are added over the scene along the sun's direction
+  (eyes toward the sun are spared so it never blinds). When the eye rises through the surface, a
+  sheet of water slides off the glass as a brief refractive composite and ends clean, with a short
+  mist flash on the way in or out. The overlay is a single full-screen quad drawn in the scene (no
+  render target or post pass); above water with a dry lens it is hidden and costs nothing, so the
+  above-water picture is unchanged.
+- **Underwater sound.** Crossing the surface is heard as well as seen: the master mix closes a
+  low-pass so the surface world goes hollow and muffled, the open-air sea layers duck, the
+  bubble bed comes up, and a splash recording plays on the way in and on the way out. All of it
+  follows the same immersion blend, so it eases in and out rather than switching.
+
 ## Waves, ripples and Churn
 
 The swell is a shared table of directional waves (`src/waves.js`) evaluated identically by the
@@ -95,9 +203,11 @@ GPU shader and by the CPU (ship, spray, seabed). The whole sea is rendered as a 
 follows the camera; waves are evaluated at world coordinates, so they stay put while you roam.
 It has a planar reflection, Fresnel sky mix, sun glitter, and a procedural foam layer.
 
-The water is deep and near-opaque: no seabed or rocks show through. **Water clarity** therefore
-tints the body colour from deep blue (murky) to bright turquoise (clear) rather than revealing
-the bottom.
+Close to the camera the water is clear enough to make out the kelp forest swaying on the seabed;
+it thickens with distance and grazing angles into the opaque deep-blue horizon, so nothing shows
+far out and the open sea still reads as deep water. Under the surface the same water is thick
+enough (dense teal depth fog) that kelp beyond a short swim fades out of sight. **Water clarity** works on both: it tints the
+body colour from deep blue (murky) to bright turquoise (clear) and clears the near water further.
 
 Whitecaps form only on real crests. `breakerIndex()` in the wave GLSL is built from the same
 swell phases as the surface and rises where the strongest swells pile up, so foam appears where
@@ -139,11 +249,19 @@ system blends smoothly between them over a couple of seconds (`src/weather.js`).
   like a real strike. `L` still fires a manual strike in any weather and does not disturb the
   automatic timer.
 
-Rain, wind and thunder are synthesised with WebAudio (`src/audio.js`) from generated buffers and
-oscillators — there are no sound files. The rain bed layers a decorrelated stereo pink-noise hiss
-(each side through its own low-pass), a mid-band roar of rain on sea and deck, a low rumble, a
-resonant wind band that grows with the weather's wind, and a granular droplet-patter loop made
-from thousands of tiny damped drops; slow low-frequency swells let the layers breathe like gusts.
+Sound mixes bundled water recordings with a WebAudio synth (`src/audio.js`). The recordings in
+`public/sounds/` play as looping layers through a short equal-gain crossfade, so swells breathe
+instead of clicking at the seam: a rolling ocean swell with deep rumble, a thick low swell, a
+foamy wave wash, an airy crest whoosh, water lapping the hull, an underwater bubble texture, a
+sheet of rain, and droplets landing on open water. The sea layers are always present as the surf
+bed and rise with **Wave violence**, wind and storm; the two rain layers run through the rain
+level. **Churn** and stirring play splash recordings on top. Under and around them the synth
+builds the continuous weather: a decorrelated stereo pink-noise rain hiss (each side through its
+own low-pass), a mid-band roar of rain on sea and deck, a low rumble, a resonant wind band that
+grows with the weather's wind, and a granular droplet-patter loop made from thousands of tiny
+damped drops; slow low-frequency swells let the layers breathe like gusts. While the camera is
+under water the master low-pass closes, the surface layers and hull lap pull back, the bubble
+layer rises and dive / surfacing splashes play as the eye crosses the waterline.
 
 Thunder is scheduled for `distance / 343` seconds after its flash, so close strikes crack almost at
 once and distant ones arrive as a long rumble. Each clap is layered: a dark rolling tail, four to
@@ -159,21 +277,33 @@ is unavailable every call is a harmless no-op.
 
 ```
 index.html            HUD markup
-src/main.js           app loop, camera (deck look + 3D orbit blend), input, joystick, HUD wiring, window.__riptide test API
+src/main.js           app loop, cameras (deck look + 3D orbit blend + free dive), input, joystick, HUD wiring, window.__riptide test API
 src/waves.js          shared swell table, wave-violence curve + generated GLSL (GPU and CPU agree)
 src/ocean.js          polar surface mesh, planar reflection, foam rings
-src/shaders/ocean.js  displacement, normals, sun glitter, foam, rain crowns, lightning flash, haze
-src/shaders/sky.js    atmosphere, clouds, sun, god rays, storm deck and lightning-lit cloud glow
+src/shaders/ocean.js  displacement, normals, sun glitter, foam, rain crowns, lightning flash, haze, underside (Snell's window)
+src/shaders/sky.js    atmosphere, clouds, sun, god rays, storm deck, lightning-lit cloud glow and underwater fade
 src/sky.js            sun path, palette, weather blending, lights and the lightning flash light
 src/shaders/seabed.js + src/seabed.js   deep, rock-free sea floor with caustics and flash light (follows the camera)
+src/vegetation/kelp.js       kelp forest: random world-fixed scatter, four sectors x three LODs of InstancedMesh, wave-driven springs
+src/vegetation/kelpModel.js  loads the kelp model and its lighter levels, patches the material with the swell sway
+src/dive.js           free-dive camera: enter / exit blend, look, view-relative swimming, floor clamp
+src/underwater.js     immersion against the moving surface, dense depth fog, uniforms for ocean / sky / rain / spray, marine snow
+src/cameraLens.js     lens overlay: sun shafts underwater, water sheet sliding off the glass on surfacing, mist
+src/underwater/light.js  shared light model: slanted shaft pattern, god-ray march and lens overlay, fish key
+src/islands.js        random islands: loads the baked height fields, shapes and meshes each island, keeps the hull off the beach
+src/underwater/particles.js  marine-snow point cloud that wraps around the camera underwater
 src/ship.js           procedural tall ship: hull, rigging, animated sails, wheel, wave splash, sailing physics and wake
 src/ripples.js        leapfrog finite-difference interactive wave field
 src/weather.js        Clear / Rain / Thunderstorm blend state
 src/rain.js           GPU rain streaks + CPU raindrop impacts into the ripple field
 src/lightning.js      procedural bolt ribbons, flicker envelope, 20 s automatic strikes, thunder queue
-src/audio.js          WebAudio layered rain/wind bed and synthesised, reverbed thunder
+src/audio.js          WebAudio sea/rain/wind bed (bundled water recordings + synth layers), underwater low-pass/bubble mix, splash one-shots, synthesised reverbed thunder
+public/sounds/        bundled water recordings (swell, wash, whoosh, hull lap, bubbles, rain, droplets, splashes)
+public/models/        bundled kelp plant model, its two simplified distance levels, and the baked island height fields
+tools/island-generator.html  offline generator for the island height fields (island noise, run through the dev server)
+public/basis/         KTX2 texture decoder used by the kelp model's compressed textures
 src/spray.js          splash droplets, spray curtains and mist
 src/objects.js        unused procedural prop catalogue (kept from the earlier floating-object version)
 src/physics.js        unused rigid-body buoyancy solver (kept from the earlier floating-object version)
-tests/smoke.mjs       headless browser checks (camera, sailing, sails, V wake, wheel, open map, wave splash, wave slider, joystick, ripples, weather, lightning timing, layered sound, mobile layout)
+tests/smoke.mjs       headless browser checks (camera, sailing, sails, V wake, wheel, open map, kelp placement/LOD/sway/shading, wave splash, wave slider, joystick, ripples, weather, lightning timing, layered sound + loaded recordings, dive + underwater immersion, sun-shaft lens + surfacing water sheet + underwater audio, islands, wind sails, mobile layout)
 ```

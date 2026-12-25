@@ -5,6 +5,14 @@ import { Sky } from './sky.js';
 import { RippleField } from './ripples.js';
 import { Ocean } from './ocean.js';
 import { createSeabed } from './seabed.js';
+import { createKelp } from './vegetation/kelp.js';
+import { createReef } from './reef.js';
+import { createFish } from './fish.js';
+import { createIslands, keepShipOffshore, landHeightAt } from './islands.js';
+import { createDive } from './dive.js';
+import { createUnderwater } from './underwater.js';
+import { createLightUniforms } from './underwater/light.js';
+import { createCameraLens } from './cameraLens.js';
 import { Ship } from './ship.js';
 import { Spray } from './spray.js';
 import { Weather, WEATHER_PRESETS, WEATHER_MODES } from './weather.js';
@@ -41,18 +49,35 @@ renderer.autoClear = true;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#12334c');
+// Underwater haze. It exists before any mesh or material is created so every PBR
+// material compiles with fog support; its density is 0 above the water, so the
+// above-water scene looks exactly as it always has (see underwater.js).
+scene.fog = new THREE.FogExp2('#07293f', 0);
 const camera = new THREE.PerspectiveCamera(50, window.innerWidth / window.innerHeight, 0.15, 60000);
 
 const sky = new Sky(scene);
 const ripple = new RippleField(0, -2);
 const ocean = new Ocean(renderer, scene, ripple);
-const seabed = createSeabed(scene);
+const underwaterLight = createLightUniforms();
+const seabed = createSeabed(scene, underwaterLight);
+const kelp = createKelp(scene, renderer);
+const reef = createReef(scene);
+// One light model shared by the marched god rays and the fish key (see underwater/light.js).
+const seaLife = createFish(scene, underwaterLight);
 const ship = new Ship(scene, ocean);
+// Random islands: baked height fields loaded after start so the sea is playable at once.
+const islands = { ready: false, failed: null, group: null, list: [], seed: 0, triangles: 0, material: null };
+createIslands(scene).then((info) => Object.assign(islands, info)).catch((err) => { islands.failed = String(err && err.message || err); });
 const spray = new Spray(scene);
 const weather = new Weather('clear');
 const audio = new WeatherAudio();
 const lightning = new Lightning(scene, audio);
 const rain = new Rain(scene);
+const dive = createDive({ camera });
+const underwater = createUnderwater({ scene, camera, ocean, sky, rain, spray });
+// Screen-space water lens: sun shafts through the water while under, and a sheet of water
+// sliding off the screen when the eye breaks the surface (see cameraLens.js).
+const lens = createCameraLens({ scene, camera, underwater, audio, sky, ocean, light: underwaterLight });
 
 // Audio can only start after a user gesture; every click, tap or key press unlocks it.
 const unlockAudio = () => audio.unlock();
@@ -162,7 +187,10 @@ function updateCamera(dt) {
   camera.position.lerpVectors(_eye, _orbitPos, blend);
   camera.quaternion.slerpQuaternions(_qDeck, _qOrbit, blend);
 
-  const fov = deckFov() + (ORBIT_FOV - deckFov()) * blend;
+  let fov = deckFov() + (ORBIT_FOV - deckFov()) * blend;
+  // Free-dive camera: when active it blends its own pose, look and FOV over the
+  // ship camera computed above (weight 0 = the ship pose untouched).
+  if (dive.active) fov = dive.apply(camera.position, camera.quaternion, fov, dt, diveInput());
   if (Math.abs(camera.fov - fov) > 0.02) {
     camera.fov = fov;
     camera.updateProjectionMatrix();
@@ -176,7 +204,7 @@ function updateCamera(dt) {
 const state = { seaState: 1.0, uiHidden: false, weather: 'clear', sound: true };
 
 // ---------------- Sailing input: keyboard + on-screen joystick ----------------
-const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
+const MOVE_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight']);
 const pressed = new Set();
 const joy = { x: 0, y: 0 };
 
@@ -188,6 +216,19 @@ function readInputs() {
   return {
     throttle: clamp(fwd - back + joy.y, -1, 1),
     steer: clamp(right - left + joy.x, -1, 1),
+  };
+}
+
+/** Free-dive movement: view-relative, with Q / E straight down / up and Shift sprint. */
+function diveInput() {
+  const fwd = (pressed.has('KeyW') || pressed.has('ArrowUp') ? 1 : 0) - (pressed.has('KeyS') || pressed.has('ArrowDown') ? 1 : 0);
+  const strafe = (pressed.has('KeyD') || pressed.has('ArrowRight') ? 1 : 0) - (pressed.has('KeyA') || pressed.has('ArrowLeft') ? 1 : 0);
+  const vertical = (pressed.has('KeyE') ? 1 : 0) - (pressed.has('KeyQ') ? 1 : 0);
+  return {
+    forward: clamp(fwd + joy.y, -1, 1),
+    strafe: clamp(strafe + joy.x, -1, 1),
+    vertical,
+    sprint: pressed.has('ShiftLeft') || pressed.has('ShiftRight'),
   };
 }
 
@@ -276,6 +317,7 @@ function churn() {
     ripple.impulse(x, z, (i % 2 ? -1 : 1) * (0.45 + Math.random() * 0.3), 1.8 + Math.random() * 0.8);
     ocean.addRing(x, z, 0.48 + Math.random() * 0.22, time);
   }
+  audio.splash('churn', 0.9);
   notify('Gave the water a shove — watch the rings roll outward.', 1900);
 }
 
@@ -285,6 +327,7 @@ let drag = null;
 let pinch = null;
 let lastStirTime = 0;
 let lastStirRing = 0;
+let lastStirSplash = 0;
 
 function stirAt(clientX, clientY) {
   const now = performance.now();
@@ -293,6 +336,10 @@ function stirAt(clientX, clientY) {
   const p = waterPointFromClient(clientX, clientY);
   if (!p.ok) return;
   ripple.impulse(p.x, p.z, -(0.085 + Math.random() * 0.05), 1.15 + Math.random() * 0.35);
+  if (now - lastStirSplash > 300) {
+    lastStirSplash = now;
+    audio.splash('light', 0.32);
+  }
   if (now - lastStirRing > 150) {
     lastStirRing = now;
     ocean.addRing(p.x, p.z, 0.24, ocean.time - 1.25);
@@ -304,17 +351,21 @@ canvas.addEventListener('pointerdown', (e) => {
   pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
   try { canvas.setPointerCapture(e.pointerId); } catch { /* ignore */ }
   if (pointers.size === 1) {
-    // Near zero zoom the drag looks around from the deck; zoomed out it orbits the ship.
+    // Underwater the drag always looks around; above it, near zero zoom the drag looks
+    // from the deck and zoomed out it orbits the ship.
     const orbiting = orbit.targetDist > 0.25 || orbit.dist > 0.25;
     drag = {
       id: e.pointerId, lastX: e.clientX, lastY: e.clientY, sx: e.clientX, sy: e.clientY,
-      moved: false, mode: e.shiftKey ? 'stir' : orbiting ? 'orbit' : 'deck', type: e.pointerType,
+      moved: false,
+      mode: dive.active ? 'dive' : e.shiftKey ? 'stir' : orbiting ? 'orbit' : 'deck',
+      type: e.pointerType,
     };
     pinch = null;
     if (drag.mode === 'stir') { canvas.classList.add('stirring'); stirAt(e.clientX, e.clientY); }
   } else if (pointers.size === 2) {
     const pts = [...pointers.values()];
-    pinch = { dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y), target: orbit.targetDist };
+    // Pinch changes the chase zoom, which does not exist while diving.
+    pinch = dive.active ? null : { dist: Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y), target: orbit.targetDist };
     drag = null;
     canvas.classList.remove('orbiting', 'stirring');
   }
@@ -336,7 +387,9 @@ canvas.addEventListener('pointermove', (e) => {
     if (drag.mode === 'orbit') canvas.classList.add('orbiting');
   }
   if (!drag.moved) return;
-  if (drag.mode === 'deck') {
+  if (drag.mode === 'dive') {
+    dive.look(dx, dy);
+  } else if (drag.mode === 'deck') {
     deckLook.targetYaw = wrapAngle(deckLook.targetYaw - dx * 0.0042);
     deckLook.targetPitch = clamp(deckLook.targetPitch - dy * 0.0032, DECK_PITCH_MIN, DECK_PITCH_MAX);
   } else if (drag.mode === 'orbit') {
@@ -364,6 +417,7 @@ canvas.addEventListener('pointercancel', endPointer);
 
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
+  if (dive.active) return;   // no chase zoom while swimming
   const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 360 : 1;
   // Additive from 0 so the first notch leaves the deck view and later notches pull the camera back.
   orbit.targetDist = clamp(orbit.targetDist + e.deltaY * unit * 0.02, DIST_MIN, DIST_MAX);
@@ -384,6 +438,7 @@ window.addEventListener('keydown', (e) => {
   const typing = !!el && (el.tagName === 'TEXTAREA' || (el.tagName === 'INPUT' && !['range', 'checkbox', 'radio', 'button', 'submit', 'reset'].includes(el.type)));
   if (typing) return;
 
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') { pressed.add(e.code); return; }
   if (MOVE_KEYS.has(e.code) && !(e.shiftKey && e.code === 'KeyS')) {
     e.preventDefault();
     if (!e.repeat) pressed.add(e.code);
@@ -391,7 +446,13 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.repeat) return;
   if (e.code === 'KeyH') { toggleUI(); return; }
-  if (e.code === 'KeyR') { resetOrbit(); notify('View recentred.', 1200); return; }
+  if (e.code === 'KeyF') { toggleDive(); return; }
+  if (e.code === 'KeyR') {
+    if (dive.active) exitDive();
+    resetOrbit();
+    notify(dive.active ? 'Returning to the helm.' : 'View recentred.', 1200);
+    return;
+  }
   if (e.shiftKey && e.code === 'KeyS') { churn(); return; }
   if (e.code === 'KeyT') {
     const next = WEATHER_MODES[(WEATHER_MODES.indexOf(weather.mode) + 1) % WEATHER_MODES.length];
@@ -414,6 +475,33 @@ window.addEventListener('blur', () => {
 
 $('btn-churn').addEventListener('click', () => churn());
 $('btn-ui').addEventListener('click', () => toggleUI());
+
+// ---------------- Free dive (below the surface and back) ----------------
+const diveBtn = $('btn-dive');
+function syncDiveUI() {
+  const on = dive.mode === 'diving';
+  diveBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  diveBtn.innerHTML = on ? 'Back to helm <kbd>F</kbd>' : 'Dive <kbd>F</kbd>';
+  document.body.classList.toggle('diving', on);
+}
+function toggleDive() {
+  audio.unlock();
+  dive.toggle();
+  if (dive.mode === 'diving') {
+    notify('Dived below the surface — W A S D swim where you look, Q / E down / up, Shift to sprint.', 2800);
+  } else {
+    notify('Returning to the helm.', 1400);
+  }
+  syncDiveUI();
+  return dive.mode;
+}
+function exitDive() {
+  const had = dive.active;
+  dive.exit();
+  syncDiveUI();
+  return had;
+}
+diveBtn.addEventListener('click', () => toggleDive());
 
 // ---------------- Fullscreen (phones) ----------------
 // The button sits beside Hide UI on touch and narrow screens. Browsers that do not allow
@@ -520,6 +608,7 @@ function setSound(on, { announce = false, unlock = true } = {}) {
   if (announce) notify(on ? 'Weather sound on.' : 'Weather sound muted.', 1400);
 }
 
+
 for (const [mode, btn] of weatherBtns) btn.addEventListener('click', () => setWeather(mode));
 soundBtn.addEventListener('click', () => setSound(!audio.enabled, { announce: true }));
 
@@ -550,10 +639,34 @@ let elapsed = 0;
 let frameCount = 0;
 
 const api = {
-  ready: false, frameCount: 0, renderer, scene, camera, sky, ocean, ripple, ship, seabed, spray, orbit, deckLook, state,
-  weather, rain, lightning, audio,
-  churn,
+  ready: false, frameCount: 0, renderer, scene, camera, sky, ocean, ripple, ship, seabed, kelp, reef, seaLife, spray, orbit, deckLook, state,
+  weather, rain, lightning, audio, dive, underwater, lens, underwaterLight,
+  churn, islands,
+  landHeightAt: (x, z) => landHeightAt(islands, x, z),
+  getIslands: () => ({
+    ready: islands.ready, failed: islands.failed, seed: islands.seed, triangles: islands.triangles,
+    list: islands.list.map((i) => ({ seed: i.seed, x: +i.x.toFixed(1), z: +i.z.toFixed(1), radius: +i.radius.toFixed(1), yaw: +i.yaw.toFixed(2), gain: +i.gain.toFixed(2) })),
+  }),
   setWeather, triggerLightning, setSound,
+  toggleDive, exitDive, diveInput,
+  getLens: () => ({
+    active: lens.active, visible: lens.mesh.visible, rays: lens.rays, compositing: lens.compositing, under: lens.under, shaft: lens.shaft,
+    sheet: lens.sheet, drain: lens.drain, film: lens.film, splash: lens.splash, triggers: lens.triggers,
+    audioUnder: audio.underwater, underFreq: audio.underFilter ? audio.underFilter.frequency.value : null,
+  }),
+  getReef: () => ({ ...reef.stats, cell: reef.cell, active: reef.field.active }),
+  getSeaLife: () => ({ ...seaLife.stats, visible: seaLife.visible }),
+  getUnderwater: () => ({
+    mode: dive.mode, diving: dive.diving, active: dive.active, weight: dive.weight,
+    immersion: underwater.immersion, submerged: underwater.submerged, depth: underwater.depth,
+    surfaceY: underwater.state.surfaceY, fogDensity: underwater.state.fogDensity,
+    fog: scene.fog ? scene.fog.density : null,
+    fogColor: scene.fog ? '#' + scene.fog.color.getHexString() : null,
+    uUnder: ocean.uniforms.uUnder.value, skyUnder: sky.uniforms.uUnderwater.value,
+    rainUnder: rain.underwater, sprayFade: spray.material.uniforms.uFade.value,
+    snowVisible: underwater.snow.points.visible, yaw: dive.yaw, pitch: dive.pitch,
+    pos: [dive.pos.x, dive.pos.y, dive.pos.z], fov: camera.fov,
+  }),
   getWeather: () => ({
     mode: weather.mode, label: weather.label, target: { ...weather.target },
     rain: weather.rain, storm: weather.storm, overcast: weather.overcast,
@@ -578,16 +691,24 @@ function frame(now) {
   elapsed += dt;
 
   weather.update(dt);
+  // The ship carries on under the surface (drifting on the swell) but ignores the helm
+  // while the player is away diving; the camera blends back to her on exit.
+  const sailing = readInputs();
   ship.update(dt, ocean.time, state.seaState, elapsed, {
-    input: readInputs(),
+    input: dive.active ? { throttle: 0, steer: 0 } : sailing,
     wind: weather.wind,
     ripple,
     spray,
+    keepOffshore: (s) => keepShipOffshore(islands, s),
   });
   // Keep the live ripple window centred on the ship so it can sail anywhere.
   ripple.recenter(ship.baseX, ship.baseZ);
   updateCamera(dt);
-  audio.setRain(weather.rain, weather.wind, weather.storm);
+  renderer.getDrawingBufferSize(_bufSize);
+  underwater.update(dt, ocean.time, _bufSize.y);
+  lens.update(dt, ocean.time);
+  audio.setUnderwater(underwater.immersion);
+  audio.setRain(weather.rain, weather.wind, weather.storm, state.seaState);
   lightning.update(dt, camera, weather.lightning);
   sky.setWeather(weather);
   sky.setFlash(lightning.flash, lightning.flashDir, lightning.flashColor);
@@ -600,10 +721,12 @@ function frame(now) {
   ocean.setWake(ship.baseX, ship.baseZ, -Math.sin(ship.yaw), -Math.cos(ship.yaw), ship.wakeStrength, dt);
   ocean.update(dt, camera, sky, state.seaState, [rain.lines, lightning.mesh], weather, lightning);
   seabed.update(ocean.time, sky, camera);
+  kelp.update(dt, ocean.time, sky, camera, ocean.uniforms.uGain.value, ocean.uniforms.uUnder.value);
+  reef.update(dt, ocean.time, sky, camera, ocean.uniforms.uUnder.value, _bufSize.y);
+  seaLife.update(dt, ocean.time, sky, camera, ocean.uniforms.uUnder.value);
 
-  renderer.setRenderTarget(null);
-  renderer.clear();
-  renderer.render(scene, camera);
+  // Scene, sun shafts and, while water is on the glass, the water-on-lens composite.
+  lens.renderFrame(renderer, scene, camera);
 
   frameCount++;
   api.frameCount = frameCount;

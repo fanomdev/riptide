@@ -144,6 +144,7 @@ input[type="range"]:focus-visible { outline: 1px solid var(--aqua); outline-offs
 }
 .btn:hover { background: rgba(20, 52, 68, 0.7); border-color: rgba(190, 235, 240, 0.34); }
 .btn:active { transform: scale(0.97); }
+.btn[aria-pressed="true"] { background: rgba(22, 84, 104, 0.78); border-color: rgba(135, 233, 226, 0.52); color: #f2fdff; }
 kbd { font-family: var(--mono); font-size: 8.5px; padding: 2px 5px; border-radius: 5px; background: rgba(0, 0, 0, 0.2); border: 1px solid rgba(0, 0, 0, 0.16); letter-spacing: 0.03em; opacity: 0.78; }
 .ui-toggle {
   position: absolute; z-index: 14; left: 24px; bottom: 24px; padding: 7px 12px; border-radius: 999px; cursor: pointer;
@@ -200,8 +201,9 @@ kbd { font-family: var(--mono); font-size: 8.5px; padding: 2px 5px; border-radiu
 
 .hide-ui .brand, .hide-ui .hint, .hide-ui .panel, .hide-ui .dock, .hide-ui .ui-toggle kbd { opacity: 0; pointer-events: none; }
 .brand, .hint, .panel, .dock { transition: opacity 0.35s ease; }
-body.ui-hidden .brand, body.ui-hidden .hint, body.ui-hidden .panel, body.ui-hidden .dock, body.ui-hidden .joystick { opacity: 0; pointer-events: none; }
-body.ui-hidden .joy-base { pointer-events: none; }
+/* Hiding the interface clears the HUD away, but the sailing joystick stays on screen and
+   live on touch screens so the ship can still be driven with nothing else showing. */
+body.ui-hidden .brand, body.ui-hidden .hint, body.ui-hidden .panel, body.ui-hidden .dock { opacity: 0; pointer-events: none; }
 body.ui-hidden .brand *, body.ui-hidden .dock * { pointer-events: none; }
 body.ui-hidden .ui-toggle { color: var(--aqua); }
 

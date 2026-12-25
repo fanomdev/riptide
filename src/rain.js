@@ -15,6 +15,7 @@ export class Rain {
     this._acc = 0;
     this.intensity = 0;
     this.elapsed = 0;
+    this.underwater = 0;   // 0 above water .. 1 below: streaks fade out under the surface
 
     const geo = new THREE.BufferGeometry();
     const verts = DROPS * 2;
@@ -139,6 +140,11 @@ export class Rain {
    * @param weather  Weather blend (rain 0..1)
    * @param avoid    optional { x, z, r } circle kept clear (ship hull)
    */
+  /** Underwater blend (0 above water .. 1 below); rain streaks only exist in the air. */
+  setUnderwater(k) {
+    this.underwater = clamp(k, 0, 1);
+  }
+
   update(dt, camera, weather, ripple, avoid = null, flash = 0, flashColor = null) {
     this.elapsed += dt;
     const level = clamp(weather.rain, 0, 1);
@@ -146,12 +152,12 @@ export class Rain {
     const u = this.uniforms;
     u.uTime.value = this.elapsed;
     u.uCenter.value.copy(camera.position);
-    u.uDensity.value = clamp(level * 1.08, 0, 1);
+    u.uDensity.value = clamp(level * 1.08, 0, 1) * (1 - this.underwater);
     u.uLen.value = 0.82 + level * 0.42;
     u.uWind.value.set(1.1 + weather.wind * 1.5, 0, 0.5 + weather.wind * 0.45);
     u.uFlash.value = clamp(flash, 0, 1.4);
     if (flashColor) u.uFlashColor.value.copy(flashColor);
-    this.lines.visible = level > 0.012;
+    this.lines.visible = level > 0.012 && this.underwater < 0.9;
 
     // ---- Rain-drop impacts feeding the ripple field ----
     const targetRate = level > 0.01 ? level * (13 + 19 * level) : 0;

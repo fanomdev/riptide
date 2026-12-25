@@ -1,3 +1,5 @@
+import { LIGHT_GLSL } from '../underwater/light.js';
+
 export const SEABED_VERT = /* glsl */ `
   varying vec3 vWorld;
   void main() {
@@ -18,6 +20,11 @@ export const SEABED_FRAG = /* glsl */ `
   uniform vec3 uDeepColor;
   uniform float uFlash;
   uniform vec3 uFlashColor;
+  // Shared water-column light (underwater/light.js): god rays reaching the floor.
+  uniform float uSurfaceY;
+  uniform int uPattern;
+  uniform int uCausticMode;
+  ${LIGHT_GLSL}
 
   float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -64,6 +71,11 @@ export const SEABED_FRAG = /* glsl */ `
     float caust = causticLayer(p * 0.55, uTime) * 0.7 + causticLayer(p * 0.92 + 4.0, uTime * 0.83) * 0.5;
     caust *= smoothstep(0.25, 0.75, fbm(p * 0.4 + 2.0)) * (1.0 - moss * 0.6);
     vec3 light = skyLight * 1.25 + uSunColor * (sun * uSunPower * (0.30 + caust * 1.25));
+    // God rays reaching the seabed: the same beams that light the water column and
+    // key the fish, thrown onto the floor as moving lanes of sun while diving.
+    float under = 1.0 - smoothstep(uSurfaceY - 0.4, uSurfaceY + 0.4, cameraPosition.y);
+    float shaft = shaftLightAt(vWorld) * under;
+    light += uSunColor * (sun * uSunPower * shaft * 0.60);
     // Lightning flash pours cold light straight down through the water.
     light += uFlashColor * uFlash * 2.4;
     vec3 col = albedo * light;

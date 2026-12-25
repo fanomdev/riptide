@@ -1,17 +1,102 @@
 /**
- * Procedural weather sound: everything is synthesised with WebAudio from a few
- * generated noise/droplet buffers and oscillators, so there are no audio files.
+ * Weather and sea sound. Two things play together:
  *
- * Rain is built from several layered noise bands (bright hiss, mid roar, low
- * rumble, wind), a looping granular droplet-patter bed and slow gust swells;
- * thunder is a multi-layer clap + rolling peals + sub-bass through a generated
- * open-air impulse response.
+ *  - Recorded water layers (shipped in /sounds): a rolling swell bed, deep storm swell,
+ *    foamy wave wash, airy wave whoosh, water lapping the hull, underwater bubbles, a sheet
+ *    of rain and droplets landing on water, plus one-shot splashes for Churn and stirring.
+ *    Recordings loop through a short equal-gain crossfade so swells breathe instead of
+ *    clicking at the seam.
+ *  - A WebAudio synth for everything that has to react continuously: stereo pink-noise
+ *    rain hiss, mid roar, low rumble, a granular droplet-patter bed, a resonant wind band
+ *    that opens as the wind rises, and the thunderclaps (peals, crack, sub-bass, reverb).
  *
- * Browsers only allow audio after a user gesture, so the context is created
- * lazily in unlock(). If audio is unavailable (or blocked) every call is a
- * harmless no-op and the visual weather keeps working.
+ * Browsers only allow audio after a user gesture, so the context is created lazily in
+ * unlock(). If audio is unavailable (or blocked) every call is a harmless no-op, the
+ * synth still works, and the visual weather keeps working.
  */
 import { clamp } from './math.js';
+
+const SOUND_BASE = `${(import.meta.env && import.meta.env.BASE_URL) || '/'}sounds/`;
+
+// Recordings used by the engine, keyed by role.
+const SAMPLE_FILES = {
+  swell: 'swell-rumble.mp3',      // slow ocean swell with deep rolling rumble
+  deep: 'swell-deep.mp3',         // thick low swell body
+  wash: 'wave-wash.mp3',          // foamy wave rushing over sand, long tail
+  whoosh: 'wave-whoosh.mp3',      // airy wave crest
+  lap: 'hull-lap.mp3',            // small ripples lapping a wooden hull
+  bubbles: 'bubbles.mp3',         // underwater bubble texture
+  rain: 'rain-sheet.mp3',         // steady light rain patter
+  droplets: 'rain-droplets.mp3',  // small splashes across open water
+  splashEntry: 'splash-entry.mp3',
+  splashBurst: 'splash-burst.mp3',
+  splashSlam: 'splash-slam.mp3',
+  splashSoft: 'splash-soft.mp3',
+};
+
+// Looping layers: which bus each feeds and its trim gain before weather modulation.
+const SAMPLE_LAYERS = [
+  { key: 'swell', bus: 'sea', gain: 0.62, rate: 0.78, xf: 1.9 },
+  { key: 'deep', bus: 'sea', gain: 0.46, rate: 0.64, xf: 1.5 },
+  { key: 'wash', bus: 'sea', gain: 0.34, rate: 0.74, xf: 1.6 },
+  { key: 'whoosh', bus: 'sea', gain: 0.36, rate: 0.82, xf: 1.5 },
+  { key: 'lap', bus: 'sea', gain: 0.30, rate: 0.92, xf: 1.0 },
+  { key: 'bubbles', bus: 'sea', gain: 0.50, rate: 0.62, xf: 1.2 },
+  // The rain-on-a-sheet recording is very quiet (peak 0.06) so it is lifted here to sit
+  // beside the other layers at an even loudness instead of vanishing under the synth.
+  { key: 'rain', bus: 'rain', gain: 5.0, rate: 1.0, xf: 0.9 },
+  { key: 'droplets', bus: 'rain', gain: 0.45, rate: 1.04, xf: 0.9 },
+];
+
+// One-shot splash recordings for the two interactive water moments.
+const SPLASH_SETS = {
+  churn: ['splashSlam', 'splashBurst', 'splashEntry'],
+  light: ['splashSoft', 'splashEntry'],
+  dive: ['splashEntry', 'splashSoft'],
+  surface: ['splashSoft', 'splashEntry'],
+};
+
+/**
+ * A seamlessly repeating sample layer: each voice plays the whole buffer once, fading in
+ * at the head while the previous voice fades out at its tail, so the two crossfade across
+ * the loop point. Voices are queued slightly ahead of the audio clock.
+ */
+function createLoopVoice(ctx, buffer, { rate = 1, crossfade = 1.2 } = {}) {
+  const out = ctx.createGain();
+  out.gain.value = 1;
+  const dur = Math.max(0.5, buffer.duration / rate);
+  const xf = Math.min(crossfade, dur * 0.32);
+  const fadeIn = Math.min(1.3, dur * 0.4);
+  let nextStart = 0;
+  let started = false;
+
+  const schedule = () => {
+    if (ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    let guard = 0;
+    while (nextStart < now + 0.8 && guard++ < 4) {
+      const t0 = Math.max(nextStart, now + 0.04);
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.playbackRate.value = rate;
+      const env = ctx.createGain();
+      const rise = started ? xf : fadeIn;
+      env.gain.setValueAtTime(0.0001, t0);
+      env.gain.linearRampToValueAtTime(1, t0 + rise);
+      env.gain.setValueAtTime(1, t0 + Math.max(rise + 0.001, dur - xf));
+      env.gain.linearRampToValueAtTime(0.0001, t0 + dur);
+      src.connect(env);
+      env.connect(out);
+      src.onended = () => { try { env.disconnect(); } catch { /* ignore */ } };
+      src.start(t0);
+      src.stop(t0 + dur + 0.05);
+      nextStart = t0 + dur - xf;
+      started = true;
+    }
+  };
+
+  return { out, schedule };
+}
 
 export class WeatherAudio {
   constructor() {
@@ -37,6 +122,21 @@ export class WeatherAudio {
     this.error = null;
     this.wind = 0.35;
     this.storm = 0;
+    this.sea = 1;
+    this._seaDirty = true;
+    // Sea bed bus (always-on swell) and the recorded water layers.
+    this.seaGain = null;
+    this.samples = {};
+    this.sampleErrors = {};
+    this.samplesReady = false;
+    this.sampleLayers = [];
+    this.sampleLayerMap = {};
+    this._sampleLoad = null;
+    this._loopTimer = null;
+    this.splashes = 0;
+    // Underwater: master low-pass muffle (0 above water .. 1 fully under) and the bubble bed.
+    this.underwater = 0;
+    this.underFilter = null;
   }
 
   get ready() {
@@ -48,7 +148,10 @@ export class WeatherAudio {
     this.unlockedAt = (this.ctx && this.ctx.currentTime) || -1;
     if (!this.supported) return;
     try {
-      if (!this.ctx) this._build();
+      if (!this.ctx) {
+        this._build();
+        this._applySampleLevels(this.ctx.currentTime, 0.6);
+      }
       if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
       if (this.rainGain && this.ctx) {
         const t = this.ctx.currentTime;
@@ -57,6 +160,8 @@ export class WeatherAudio {
         this.patterSource?.playbackRate.setTargetAtTime(0.9 + this.rainLevel * 0.22, t, 0.4);
         this.patterFilter?.frequency.setTargetAtTime(2600 + this.rainLevel * 2200, t, 0.4);
       }
+      // Start fetching/decoding the recorded water layers once there is a context to decode them.
+      this._loadSamples();
     } catch (err) {
       this.error = String(err && err.message || err);
     }
@@ -79,8 +184,23 @@ export class WeatherAudio {
 
     const master = ctx.createGain();
     master.gain.value = this.enabled ? 0.9 : 0;
-    master.connect(comp);
+    // Everything passes through a low-pass that only closes while the camera is under
+    // water (see setUnderwater); above the surface its cut-off is above hearing range.
+    const underFilter = ctx.createBiquadFilter();
+    underFilter.type = 'lowpass';
+    underFilter.frequency.value = 20000;
+    underFilter.Q.value = 0.5;
+    master.connect(underFilter);
+    underFilter.connect(comp);
     this.master = master;
+    this.underFilter = underFilter;
+
+    // Sea bus: the always-on ocean swell. Recorded sea layers attach here once decoded;
+    // setRain() breathes its level with wave violence, wind and storm.
+    const seaBus = ctx.createGain();
+    seaBus.gain.value = 0;
+    seaBus.connect(master);
+    this.seaGain = seaBus;
 
     // ---- Generated buffers ----
     // 1) 3 s decorrelated stereo noise (Paul Kellet pink filter: a natural
@@ -197,7 +317,7 @@ export class WeatherAudio {
       const hp = filt('highpass', 900, 0.5);
       const body = filt('peaking', 2600, 0.8, 2.6);
       const lp = filt('lowpass', 6400, 0.45);
-      const g = ctx.createGain(); g.gain.value = 0.34;
+      const g = ctx.createGain(); g.gain.value = 0.24;
       s.connect(hp).connect(body).connect(lp).connect(g);
       toBus(g, pan);
       this[key] = g;
@@ -209,7 +329,7 @@ export class WeatherAudio {
     this.rainSource = source(buf, 0.86, 0.9);
     {
       const bp = filt('bandpass', 480, 0.55);
-      const g = ctx.createGain(); g.gain.value = 0.52;
+      const g = ctx.createGain(); g.gain.value = 0.36;
       this.rainSource.connect(bp).connect(g);
       toBus(g, 0);
       this.rainRoar = g;
@@ -219,7 +339,7 @@ export class WeatherAudio {
     {
       const s = source(buf, 0.52, 2.1);
       const lp = filt('lowpass', 210, 0.6);
-      const g = ctx.createGain(); g.gain.value = 0.46;
+      const g = ctx.createGain(); g.gain.value = 0.32;
       s.connect(lp).connect(g);
       toBus(g, -0.15);
       this.rainRumble = g;
@@ -230,7 +350,7 @@ export class WeatherAudio {
     {
       const hp = filt('highpass', 500, 0.5);
       const lp = filt('lowpass', 3400, 0.5);
-      const g = ctx.createGain(); g.gain.value = 0.62;
+      const g = ctx.createGain(); g.gain.value = 0.46;
       this.patterSource.connect(hp).connect(lp).connect(g);
       toBus(g, 0.12);
       this.patterFilter = lp;
@@ -269,18 +389,125 @@ export class WeatherAudio {
     return clamp(this.rainLevel, 0, 1) ** 1.15 * 0.82;
   }
 
+  /** Fetch and decode the recorded water layers; safe to call repeatedly. */
+  _loadSamples() {
+    if (this._sampleLoad || !this.ctx) return this._sampleLoad;
+    const ctx = this.ctx;
+    this._sampleLoad = Promise.all(Object.entries(SAMPLE_FILES).map(async ([key, file]) => {
+      try {
+        const res = await fetch(`${SOUND_BASE}${file}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.arrayBuffer();
+        this.samples[key] = await new Promise((resolve, reject) => {
+          ctx.decodeAudioData(data, resolve, (e) => reject(e || new Error('decode failed')));
+        });
+      } catch (err) {
+        this.sampleErrors[key] = String((err && err.message) || err);
+      }
+    })).then(() => {
+      this.samplesReady = true;
+      this._startSampleLayers();
+    });
+    return this._sampleLoad;
+  }
+
+  /** Once the buffers are decoded, attach each looping layer to its bus and start it. */
+  _startSampleLayers() {
+    const ctx = this.ctx;
+    if (!ctx || !this.samplesReady || this.sampleLayers.length) return;
+    const buses = { sea: this.seaGain, rain: this.rainGain };
+    for (const cfg of SAMPLE_LAYERS) {
+      const buffer = this.samples[cfg.key];
+      const bus = buses[cfg.bus];
+      if (!buffer || !bus) continue;
+      const voice = createLoopVoice(ctx, buffer, { rate: cfg.rate, crossfade: cfg.xf });
+      voice.out.connect(bus);
+      this.sampleLayerMap[cfg.key] = { voice, cfg };
+      this.sampleLayers.push(voice);
+    }
+    this._applySampleLevels(ctx.currentTime, 0.8);
+    this._loopTimer = window.setInterval(() => {
+      for (const v of this.sampleLayers) v.schedule();
+    }, 250);
+    for (const v of this.sampleLayers) v.schedule();
+  }
+
+  /** Mix the recorded layers for the current sea state, wind and storm. */
+  _applySampleLevels(t = this.ctx ? this.ctx.currentTime : 0, tc = 0.6) {
+    if (!this.ctx) return;
+    const seaN = clamp((this.sea ?? 1) / 2, 0, 1);
+    const wn = clamp((this.wind ?? 0.35) / 3.2, 0, 1);
+    const st = clamp(this.storm ?? 0, 0, 1);
+    const u = clamp(this.underwater ?? 0, 0, 1);
+    if (this.seaGain) this.seaGain.gain.setTargetAtTime((0.52 + 0.26 * seaN + 0.14 * st) * (1 - 0.28 * u), t, tc);
+    this._seaDirty = false;
+    // Above the surface (u = 0) every trim is exactly the open-air mix; below it the
+    // surface layers pull back and the bubble bed comes forward.
+    const trim = {
+      swell: (0.74 + 0.26 * seaN) * (1 - 0.50 * u),
+      deep: (0.55 + 0.45 * seaN + 0.20 * st) * (1 - 0.20 * u),
+      wash: (0.52 + 0.48 * seaN + 0.24 * st) * (1 - 0.35 * u),
+      whoosh: (0.40 + 0.34 * seaN + 0.34 * wn + 0.18 * st) * (1 - 0.40 * u),
+      lap: (0.80 + 0.20 * seaN) * (1 - 0.85 * u),
+      bubbles: 1 + 1.35 * u,
+    };
+    for (const [key, layer] of Object.entries(this.sampleLayerMap)) {
+      layer.voice.out.gain.setTargetAtTime(layer.cfg.gain * (trim[key] ?? 1), t, tc);
+    }
+  }
+
+  /** One-shot water splash for an interaction; `kind` is 'churn' (heavy) or 'light' (stir). */
+  splash(kind = 'churn', power = 1) {
+    const ctx = this.ctx;
+    if (!ctx || !this.master || !this.enabled || ctx.state !== 'running') return false;
+    const choices = SPLASH_SETS[kind] || SPLASH_SETS.churn;
+    const ready = choices.map((k) => this.samples[k]).filter(Boolean);
+    if (!ready.length) return false;
+    try {
+      const buffer = ready[Math.floor(Math.random() * ready.length)];
+      const when = ctx.currentTime + 0.01;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.playbackRate.value = 0.92 + Math.random() * 0.16;
+      const length = buffer.duration / src.playbackRate.value;
+      const g = ctx.createGain();
+      const peak = clamp(0.42 * power, 0.05, 0.9);
+      g.gain.setValueAtTime(0.0001, when);
+      g.gain.linearRampToValueAtTime(peak, when + 0.035);
+      g.gain.exponentialRampToValueAtTime(0.0001, when + Math.min(length, 6));
+      if (typeof ctx.createStereoPanner === 'function') {
+        const p = ctx.createStereoPanner();
+        p.pan.value = (Math.random() * 2 - 1) * 0.45;
+        g.connect(p).connect(this.master);
+      } else {
+        g.connect(this.master);
+      }
+      src.connect(g);
+      src.start(when, Math.random() * 0.2);
+      src.stop(when + length + 0.1);
+      this.splashes++;
+      return true;
+    } catch (err) {
+      this.error = String((err && err.message) || err);
+      return false;
+    }
+  }
+
   /**
-   * `level` 0..1 from the weather blend; optional `wind` (0..3.2+) and `storm`
-   * (0..1) bend the wind band and brighten the rain.
+   * `level` 0..1 from the weather blend; optional `wind` (0..3.2+), `storm` (0..1)
+   * and `sea` (wave violence, 0.05..2) bend the wind band, swell bed and rain.
    */
-  setRain(level, wind = null, storm = null) {
+  setRain(level, wind = null, storm = null, sea = null) {
     const next = clamp(level, 0, 1);
     const w = wind ?? this.wind ?? 0.35;
     const st = storm ?? this.storm ?? 0;
-    const changed = Math.abs(next - this.rainLevel) >= 0.002 || Math.abs(w - this.wind) >= 0.01 || Math.abs(st - this.storm) >= 0.005;
+    const s = sea ?? this.sea ?? 1;
+    const changed = Math.abs(next - this.rainLevel) >= 0.002 || Math.abs(w - this.wind) >= 0.01
+      || Math.abs(st - this.storm) >= 0.005 || Math.abs(s - this.sea) >= 0.005 || this._seaDirty;
     this.rainLevel = next;
     this.wind = w;
     this.storm = st;
+    this.sea = s;
     if (!changed || !this.ctx || !this.rainGain) return;
     try {
       const t = this.ctx.currentTime;
@@ -294,6 +521,23 @@ export class WeatherAudio {
         this.windGain.gain.setTargetAtTime(0.08 + wn * wn * 0.95, t, 0.6);
         this.windFilter.frequency.setTargetAtTime(300 + wn * 430 + st * 110, t, 0.6);
       }
+      this._applySampleLevels(t, 0.6);
+    } catch { /* audio is best-effort */ }
+  }
+
+  /**
+   * Underwater blend 0 (above the surface) .. 1 (fully under). Closes the master low-pass
+   * so the surface world goes hollow and muffled, and brings the bubble bed forward.
+   */
+  setUnderwater(k) {
+    const next = clamp(k, 0, 1);
+    const prev = this.underwater;
+    this.underwater = next;
+    if (!this.ctx || !this.underFilter || Math.abs(next - prev) < 0.002) return;
+    try {
+      const t = this.ctx.currentTime;
+      this.underFilter.frequency.setTargetAtTime(20000 * Math.pow(0.030, next), t, 0.09);
+      this._applySampleLevels(t, 0.3);
     } catch { /* audio is best-effort */ }
   }
 
