@@ -126,6 +126,68 @@ try {
     `${isl.n} islands, ${isl.tris} triangles, map seed ${isl.seed}, open water at the origin`);
   check('islands lie far apart across the open sea with water between them and dry land above the waves', isl.minD > 650 && isl.minGap > 300 && isl.tallest > 8,
     `nearest ${isl.minD.toFixed(0)} m from the spawn, smallest gap ${isl.minGap.toFixed(0)} m, tallest land ${isl.tallest.toFixed(1)} m`);
+
+  // ---- 1c. Every island can be reached: the hull is kept off the real, lobed waterline
+  // (not a circle round the island's farthest point of land), so she noses right up to any
+  // beach instead of being stopped in open water short of it ----
+  const preShore = await page.evaluate(() => { const s = window.__riptide.ship; return { x: s.baseX, z: s.baseZ, yaw: s.yaw, speed: s.speed, hoist: s.sailHoist, fill: s.sailFill }; });
+  const shore = await page.evaluate(() => {
+    const r = window.__riptide, s = r.ship, dt = 1 / 30, wind = r.weather.wind, sea = r.state.seaState;
+    const list = r.getIslands().list;
+    const coastAt = (isl, theta) => {
+      const N = isl.coast.length; let a = (theta / (Math.PI * 2)) * N; a -= Math.floor(a / N) * N;
+      const i0 = Math.floor(a) % N, i1 = (i0 + 1) % N, f = a - Math.floor(a);
+      return isl.coast[i0] * (1 - f) + isl.coast[i1] * f;
+    };
+    const env = { input: { throttle: 1, steer: 0 }, wind, ripple: r.ripple, spray: r.spray, keepOffshore: r.keepOffshore };
+    let minGap = 1e9, maxGap = -1e9, maxBow = -1e9, onLand = 0, bad = 0, probes = 0;
+    for (const isl of list) {
+      const c = Math.cos(isl.yaw), sn = Math.sin(isl.yaw);
+      const local = (x, z) => [(x - isl.x) * c - (z - isl.z) * sn, (x - isl.x) * sn + (z - isl.z) * c];
+      for (let b = 0; b < 8; b++) {
+        const th = (b / 8) * Math.PI * 2, ux = Math.cos(th), uz = Math.sin(th);
+        s.baseX = isl.x + ux * 220; s.baseZ = isl.z + uz * 220;
+        s.yaw = Math.atan2(ux, uz); // bow straight at the island
+        s.speed = 6; s._yawRate = 0; s.steer = 0; s._rideInit = true; s.airborne = false; s.vy = 0;
+        for (let k = 0; k < 900; k++) s.update(dt, 0, sea, 3000 + k * dt, env);
+        const dx = s.baseX - isl.x, dz = s.baseZ - isl.z, dist = Math.hypot(dx, dz);
+        const [lx, lz] = local(s.baseX, s.baseZ);
+        const gap = dist - coastAt(isl, Math.atan2(lz, lx));
+        // the bow (5.4 m ahead of the hull centre) must kiss the surf, not the sand
+        const fx = -Math.sin(s.yaw), fz = -Math.cos(s.yaw);
+        const [bx, bz] = local(s.baseX + fx * 5.4, s.baseZ + fz * 5.4);
+        const bowGap = Math.hypot(bx, bz) - coastAt(isl, Math.atan2(bz, bx));
+        if (![gap, bowGap, s.speed, s.baseX, s.baseZ].every(Number.isFinite)) bad++;
+        if (bowGap < 0) onLand++;
+        minGap = Math.min(minGap, gap); maxGap = Math.max(maxGap, gap); maxBow = Math.max(maxBow, bowGap);
+        probes++;
+      }
+    }
+    return { probes, minGap, maxGap, maxBow, onLand, bad };
+  });
+  check('every island can be reached: the hull noses right up to the beach from all sides and is never walled off in open water',
+    shore.probes === 64 && shore.onLand === 0 && shore.bad === 0 && shore.minGap > 5.5 && shore.maxGap < 8.5 && shore.maxBow < 1.5,
+    `${shore.probes} approaches: hull stops ${shore.minGap.toFixed(2)}–${shore.maxGap.toFixed(2)} m off the waterline, bow gap up to ${shore.maxBow.toFixed(2)} m, on land ${shore.onLand}`);
+  const glide = await page.evaluate(() => {
+    const r = window.__riptide, s = r.ship, dt = 1 / 30, wind = r.weather.wind, sea = r.state.seaState;
+    const isl = r.getIslands().list[0], th = 0.7, ux = Math.cos(th), uz = Math.sin(th);
+    let a = (th / (Math.PI * 2)) * isl.coast.length; const i0 = Math.floor(a) % isl.coast.length, f = a - Math.floor(a);
+    const coast = isl.coast[i0] * (1 - f) + isl.coast[(i0 + 1) % isl.coast.length] * f;
+    s.baseX = isl.x + ux * (coast + 10); s.baseZ = isl.z + uz * (coast + 10);
+    // bow 20° into the shore: a glancing pass along the coast
+    const al = 20 * Math.PI / 180;
+    const fwd = { x: -uz * Math.cos(al) - ux * Math.sin(al), z: ux * Math.cos(al) - uz * Math.sin(al) };
+    s.yaw = Math.atan2(-fwd.x, -fwd.z); s.speed = 6; s._yawRate = 0; s._rideInit = true; s.airborne = false; s.vy = 0;
+    const x0 = s.baseX, z0 = s.baseZ; let minSpeed = 1e9;
+    const env = { input: { throttle: 1, steer: 0 }, wind, ripple: r.ripple, spray: r.spray, keepOffshore: r.keepOffshore };
+    for (let k = 0; k < 900; k++) { s.update(dt, 0, sea, 5000 + k * dt, env); minSpeed = Math.min(minSpeed, s.speed); }
+    return { travelled: Math.hypot(s.baseX - x0, s.baseZ - z0), minSpeed };
+  });
+  check('sailing past an island at a glancing angle, she keeps her way on along the coast', glide.travelled > 120 && glide.minSpeed > 3,
+    `travelled ${glide.travelled.toFixed(0)} m along the shore in 30 s, slowest ${glide.minSpeed.toFixed(1)} m/s`);
+  // Put her back where the island probes found her for the sailing checks that follow.
+  await page.evaluate((p) => { const s = window.__riptide.ship; s.baseX = p.x; s.baseZ = p.z; s.yaw = p.yaw; s.speed = p.speed; s.sailHoist = p.hoist; s.sailFill = p.fill; s._yawRate = 0; s.steer = 0; s._rideInit = true; s.airborne = false; s.vy = 0; }, preShore);
+
   const ui = await page.evaluate(() => ({
     drop: !!document.querySelector('#btn-drop'), clear: !!document.querySelector('#btn-clear'), rail: !!document.querySelector('.body-rail, #rail, .rail'),
     log: !!document.querySelector('#log-list'), cards: document.querySelectorAll('.body-card').length, churn: !!document.querySelector('#btn-churn'),

@@ -156,10 +156,30 @@ function makeIslandMesh(field, spot, mat) {
   geo.computeVertexNormals();
   geo.computeBoundingSphere();
 
-  // Outer limit of dry land in any direction: the hull is kept outside this ring.
+  // Where the waterline actually sits in each compass sector of the island: the radius at
+  // which the mesh crosses sea level (interpolated between the last dry ring and the first
+  // wet one). The coast is lobed, so the hull is kept clear of *this* shore, sector by
+  // sector, instead of a circle round the farthest point of land — she can nose right up to
+  // every beach and anchor in every cove.
+  const coast = new Float32Array(SECTORS);
   let shoreRadius = 0;
-  for (let i = 1; i < verts; i++) {
-    if (heights[i] > 0.05) { const rr = R * radii[i]; if (rr > shoreRadius) shoreRadius = rr; }
+  for (let s = 0; s < SECTORS; s++) {
+    let dryRing = 0;
+    for (let ring = 1; ring <= RINGS; ring++) {
+      if (heights[1 + (ring - 1) * SECTORS + s] > 0.05) dryRing = ring;
+    }
+    if (dryRing === 0) { coast[s] = 0; continue; }
+    const rA = R * radii[1 + (dryRing - 1) * SECTORS + s];
+    let rCross = rA;
+    if (dryRing < RINGS) {
+      const hA = heights[1 + (dryRing - 1) * SECTORS + s];
+      const hB = heights[1 + dryRing * SECTORS + s];
+      const rB = R * radii[1 + dryRing * SECTORS + s];
+      const frac = hA - hB > 1e-6 ? clamp(hA / (hA - hB), 0, 1) : 0;
+      rCross = rA + frac * (rB - rA);
+    }
+    coast[s] = rCross;
+    if (rCross > shoreRadius) shoreRadius = rCross;
   }
 
   const mesh = new THREE.Mesh(geo, mat);
@@ -169,7 +189,7 @@ function makeIslandMesh(field, spot, mat) {
   mesh.frustumCulled = false;
   mesh.matrixAutoUpdate = false;
   mesh.updateMatrix();
-  return { mesh, shoreRadius };
+  return { mesh, shoreRadius, coast };
 }
 
 /**
@@ -208,13 +228,14 @@ export async function createIslands(scene) {
   for (let i = 0; i < spots.length; i++) {
     const spot = spots[i];
     const field = fields[(i + Math.floor(rng() * fields.length)) % fields.length];
-    const { mesh, shoreRadius } = makeIslandMesh(field, spot, mat);
+    const { mesh, shoreRadius, coast } = makeIslandMesh(field, spot, mat);
     group.add(mesh);
     info.triangles += mesh.geometry.index.count / 3;
     info.list.push({
       seed: field.seed,
       x: spot.x, z: spot.z, radius: spot.radius, yaw: spot.yaw, gain: spot.gain,
-      shoreRadius, // outermost dry land; the hull is kept clear of this ring
+      shoreRadius, // outermost dry land (quick reject); the hull follows `coast` below
+      coast,       // waterline radius per compass sector of the island mesh (local polar)
       peak: mesh.geometry.boundingSphere.radius,
       mesh,
     });
@@ -248,21 +269,40 @@ export function landHeightAt(info, x, z) {
   return best;
 }
 
+/** Radius of the island's waterline at local bearing `theta` (radians), interpolated across sectors. */
+export function coastRadiusAt(isl, theta) {
+  let a = (theta / (Math.PI * 2)) * SECTORS;
+  a -= Math.floor(a / SECTORS) * SECTORS;
+  const i0 = Math.floor(a) % SECTORS, i1 = (i0 + 1) % SECTORS, f = a - Math.floor(a);
+  return isl.coast[i0] * (1 - f) + isl.coast[i1] * f;
+}
+
 /**
- * Gently push the ship off the beach when its hull reaches an island shore.
- * Moves baseX/baseZ outside the coast radius and kills speed into the shore.
+ * Keep the hull off the beach: when she noses into an island shore, set her back on the
+ * water's edge for that stretch of coast and kill the way into the sand. Because the limit
+ * follows the real, lobed waterline (not a circle round the island's farthest point), she
+ * can sail right up to every beach and round every headland; a glancing angle only scrubs
+ * speed, so she keeps sliding along the coast instead of stopping dead in open water.
  */
 export function keepShipOffshore(info, ship) {
   if (!info || !info.ready || !ship) return;
-  const pad = 11; // hull half-length + fender
+  const pad = 6.5; // hull half-length + fender: the bow noses up to the break of the waves
   for (const isl of info.list) {
     const dx = ship.baseX - isl.x, dz = ship.baseZ - isl.z;
     const dist = Math.hypot(dx, dz);
-    const shore = isl.shoreRadius + pad;
-    if (dist >= shore || dist < 1e-3) continue;
+    if (dist >= isl.shoreRadius + pad || dist < 1e-3) continue;
+    // Hull bearing in the island mesh's own frame (the mesh is turned by isl.yaw).
+    const c = Math.cos(isl.yaw), s = Math.sin(isl.yaw);
+    const lx = dx * c - dz * s, lz = dx * s + dz * c;
+    const limit = coastRadiusAt(isl, Math.atan2(lz, lx)) + pad;
+    if (dist >= limit) continue;
     const nx = dx / dist, nz = dz / dist;
-    ship.baseX = isl.x + nx * shore;
-    ship.baseZ = isl.z + nz * shore;
-    ship.speed *= 0.35;
+    ship.baseX = isl.x + nx * limit;
+    ship.baseZ = isl.z + nz * limit;
+    // Only scrub the way when she is driving steeply into the beach; at a glancing angle
+    // the hull simply slides along the waterline and keeps her way on.
+    const fx = -Math.sin(ship.yaw), fz = -Math.cos(ship.yaw);
+    const intoShore = (fx * nx + fz * nz) * Math.sign(ship.speed || 1);
+    if (intoShore < -0.5) ship.speed *= 0.35;
   }
 }

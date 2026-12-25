@@ -110,9 +110,11 @@ wales, an ochre gun strake, a cream boot-top and a copper-sheathed bottom).
   vertex-coloured sand, grass and rock lit by the scene's own sun, hemisphere light and fog, so
   islands sit in the same light and underwater haze as the ship. They rise from the waves as
   sandy beaches with grassy hills and rocky steep faces and dissolve into the horizon haze in the
-  distance. The hull is kept off the beach: reaching an island's shore stops her into open water.
-  The layout is fixed for a given map seed (`?islands=<number>` picks another), so it stays put
-  between reloads.
+  distance. Every shoreline is reachable: the hull is kept off the real waterline sector by
+  sector — following each beach, cove and headland — so she can nose right up to the surf on
+  any side of any island (driving straight at the beach stops her at the break of the waves,
+  and a glancing pass slides along the coast with her way on). The layout is fixed for a given
+  map seed (`?islands=<number>` picks another), so it stays put between reloads.
 - **Kelp forest.** The seabed carries a kelp forest grown from the bundled kelp plant model
   (`src/vegetation/kelp.js`, `src/vegetation/kelpModel.js`): every plant is an instance of that
   model rooted on the floor at 46 m, 30–43 m tall, textured with its own colour and normal maps.

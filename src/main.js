@@ -643,9 +643,13 @@ const api = {
   weather, rain, lightning, audio, dive, underwater, lens, underwaterLight,
   churn, islands,
   landHeightAt: (x, z) => landHeightAt(islands, x, z),
+  keepOffshore: (s) => keepShipOffshore(islands, s),
   getIslands: () => ({
     ready: islands.ready, failed: islands.failed, seed: islands.seed, triangles: islands.triangles,
-    list: islands.list.map((i) => ({ seed: i.seed, x: +i.x.toFixed(1), z: +i.z.toFixed(1), radius: +i.radius.toFixed(1), yaw: +i.yaw.toFixed(2), gain: +i.gain.toFixed(2) })),
+    list: islands.list.map((i) => ({
+      seed: i.seed, x: +i.x.toFixed(1), z: +i.z.toFixed(1), radius: +i.radius.toFixed(1), yaw: +i.yaw.toFixed(2), gain: +i.gain.toFixed(2),
+      shoreRadius: +i.shoreRadius.toFixed(1), coast: Array.from(i.coast, (v) => +v.toFixed(1)),
+    })),
   }),
   setWeather, triggerLightning, setSound,
   toggleDive, exitDive, diveInput,
