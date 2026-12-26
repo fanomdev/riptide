@@ -33,6 +33,15 @@ function hullHalfBeam(ship, lz) {
   return 1.4;
 }
 
+/**
+ * Flight time for a parcel thrown up at `up` m/s: low fizz dies quickly, while
+ * a high arc (which keeps climbing for over a second) stays alive long enough
+ * to be seen at the top of its throw and fall back into the sea.
+ */
+function sprayLife(up, rand) {
+  return 0.5 + rand() * 0.3 + 0.075 * up + 0.34 * Math.max(0, up - 2.2);
+}
+
 function rng(seed) {
   let s = seed >>> 0;
   return () => {
@@ -427,6 +436,10 @@ export class Spray {
     // capacity; only what is thrown each frame is trimmed.
     this.emitScale = 1;
     this.stationStride = 1;
+    // Distance LOD: when the camera is far from the ship the wash thins out
+    // (nothing changes close up, where the spray is actually read).
+    this._camera = null;
+    this._lodK = 1;
     this.washCount = 0;    // clusters emitted since load
     this.impact = 0;       // bow impact driving the wash (0..1)
     this.cloudCount = 0;   // plumes emitted since load
@@ -515,34 +528,45 @@ export class Spray {
 
   /**
    * A burst of water thrown up from one point: `impact` (~1..8) scales how
-   * many droplets and plumes go up and how hard.
+   * many droplets and plumes go up and how hard. When an outward normal
+   * (nx, nz) is given (a hull contact: the bow wave off the stem), the burst
+   * is a half-fan thrown away from the hull along that normal only, so no
+   * water is fired back across the deck.
    */
-  burst(x, y, z, impact = 5, size = 1) {
+  burst(x, y, z, impact = 5, size = 1, nx = 0, nz = 0) {
     const rand = Math.random;
     const power = clamp(0.35 + impact * 0.11, 0.3, 1.6) * (0.6 + 0.4 * Math.sqrt(size));
-    const k = this.emitScale;
+    const k = this.emitScale * this._lodK;
+    const half = Math.hypot(nx, nz) > 1e-4;
+    const na = half ? Math.atan2(nz, nx) : 0;
+    const SPREAD = 1.15;                   // ±66° around the outward normal
     const plumes = Math.max(1, Math.round(clamp(2 + impact * 0.7 * size, 2, 14) * k));
     for (let i = 0; i < plumes; i++) {
-      const a = rand() * Math.PI * 2, r = rand() * 0.6 * size;
-      const vx = Math.cos(a) * (0.3 + rand() * 1.3) * power, vz = Math.sin(a) * (0.3 + rand() * 1.3) * power;
-      const up = (0.8 + rand() * 2.6) * power;
-      const life = 0.5 + 0.09 * up + rand() * 0.35;
+      const a = half ? na + (rand() * 2 - 1) * SPREAD : rand() * Math.PI * 2;
+      const r = rand() * 0.6 * size;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      // A bow wave is a low, wide skitter of mist: thrown out along the hull,
+      // barely lifted off the water (apex under about a metre).
+      const out = (1.0 + rand() * 2.2) * power;
+      const up = Math.min(2.8, (0.45 + rand() * 1.5) * power);
+      const life = sprayLife(up, rand) + rand() * 0.05;
       const birth = this._birth(rand);
       this._plume(
-        x + Math.cos(a) * r, y - 0.15 + rand() * 0.3, z + Math.sin(a) * r, birth,
-        vx, up, vz, life,
-        (0.55 + rand() * 0.95) * (0.8 + 0.5 * size), (0.34 + rand() * 0.5) * power, rand() * 2 - 1, 0.45 + rand() * 0.45
+        x + ca * r, y - 0.1 + rand() * 0.2, z + sa * r, birth,
+        ca * out, up, sa * out, life,
+        (0.5 + rand() * 0.8) * (0.8 + 0.5 * size), (0.26 + rand() * 0.38) * power, rand() * 2 - 1, 0.45 + rand() * 0.45
       );
     }
-    const drops = Math.max(3, Math.round(clamp(14 + impact * 9 * size, 10, 110) * k));
+    const drops = Math.max(3, Math.round(clamp(18 + impact * 12 * size, 12, 130) * k));
     for (let i = 0; i < drops; i++) {
-      const a = rand() * Math.PI * 2, r = rand() * 0.5 * size;
-      const sp = (0.5 + rand() * 1.6) * power;
-      const up = (1.1 + rand() * 3.2) * power;
-      const vx = Math.cos(a) * sp, vz = Math.sin(a) * sp;
+      const a = half ? na + (rand() * 2 - 1) * SPREAD : rand() * Math.PI * 2;
+      const r = rand() * 0.5 * size;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const sp = (0.8 + rand() * 2.2) * power;
+      const up = Math.min(3.0, (0.5 + rand() * 1.8) * power);
       this._drop(
-        x + Math.cos(a) * r, y + rand() * 0.2, z + Math.sin(a) * r, this._birth(rand),
-        vx, up, vz, 0.45 + 0.075 * up + rand() * 0.3, 0.007 + rand() * rand() * 0.03,
+        x + ca * r, y + rand() * 0.15, z + sa * r, this._birth(rand),
+        ca * sp, up, sa * sp, sprayLife(up, rand) * 0.95, 0.006 + rand() * rand() * 0.024,
         0.5 + rand() * 0.45, 0.08 + rand() * 0.6
       );
     }
@@ -551,35 +575,109 @@ export class Spray {
   /**
    * A sheet of water thrown off a hull edge: (cx, cy, cz) is the edge centre,
    * (nx, nz) the outward normal, (ax, az) the edge tangent and `width` its
-   * length; `power` (~0.2..4.4) scales the sheet.
+   * length; `power` (~0.2..4.4) scales the sheet. When `at(s, off)` is given it
+   * places each parcel itself from its along-edge offset `s` and outboard
+   * offset `off` (the ship passes a helper that follows her curved planking),
+   * so the whole sheet is born on the hull skin and never inside it.
    */
-  curtain(cx, cy, cz, nx, nz, ax, az, width, power = 1) {
+  curtain(cx, cy, cz, nx, nz, ax, az, width, power = 1, at = null) {
     const rand = Math.random;
     const p = clamp(power, 0.2, 4.4);
-    const k = this.emitScale;
-    const plumes = Math.max(1, Math.round(clamp(2 + width * 0.55 + p * 1.7, 3, 22) * k));
-    for (let i = 0; i < plumes; i++) {
+    const k = this.emitScale * this._lodK;
+    // Low mist, not a wall: lots of small soft sheets that skate outward from the
+    // waterline and level off quickly, with fine drops fanning wide.
+    const puffs = Math.max(2, Math.round(clamp(3 + width * 0.9 + p * 2.4, 4, 34) * k));
+    for (let i = 0; i < puffs; i++) {
       const s = (rand() - 0.5) * width;
-      const out = (0.4 + rand() * 1.7) * (0.45 + p * 0.32);
-      const up = (0.9 + rand() * 2.7) * (0.5 + p * 0.2);
-      const life = 0.5 + 0.085 * up + rand() * 0.35;
+      const off = 0.12 + rand() * 0.5;
+      const out = 2.2 * (0.5 + rand() * 0.9) * (0.5 + p * 0.28);
+      const up = Math.min(3.0, 2.0 * (0.3 + rand() * 0.7) * (0.5 + p * 0.3));
+      const life = sprayLife(up, rand);
+      const pt = at ? at(s, off) : null;
       this._plume(
-        cx + ax * s + nx * (0.1 + rand() * 0.5), cy - 0.12 + rand() * 0.3, cz + az * s + nz * (0.1 + rand() * 0.5),
+        pt ? pt.x : cx + ax * s + nx * off, cy - 0.12 + rand() * 0.2, pt ? pt.z : cz + az * s + nz * off,
         this._birth(rand),
-        nx * out + ax * (rand() - 0.5) * 0.7, up, nz * out + az * (rand() - 0.5) * 0.7, life,
-        (0.55 + rand() * 1.0) * (0.8 + p * 0.14), (0.34 + rand() * 0.5) * (0.55 + p * 0.2), rand() * 2 - 1, 0.45 + rand() * 0.45
+        nx * out + ax * (rand() - 0.5) * 1.0, up, nz * out + az * (rand() - 0.5) * 1.0, life,
+        (0.5 + rand() * 0.85) * (0.8 + p * 0.2), (0.24 + rand() * 0.38) * (0.55 + p * 0.2), rand() * 2 - 1, 0.45 + rand() * 0.45
       );
     }
-    const drops = Math.max(4, Math.round(clamp(22 + width * 9 + p * 13, 16, 190) * k));
+    const drops = Math.max(5, Math.round(clamp(30 + width * 14 + p * 26, 24, 260) * k));
     for (let i = 0; i < drops; i++) {
       const s = (rand() - 0.5) * width;
-      const out = (0.6 + rand() * 2.4) * (0.45 + p * 0.3);
-      const up = (1.3 + rand() * 3.3) * (0.5 + p * 0.2);
-      const vx = nx * out + ax * (rand() - 0.5) * 1.4, vz = nz * out + az * (rand() - 0.5) * 1.4;
+      const off = 0.08 + rand() * 0.45;
+      const out = (0.9 + rand() * 3.2) * (0.45 + p * 0.3);
+      const up = Math.min(3.2, (0.6 + rand() * 2.2) * (0.5 + p * 0.34));
+      const vx = nx * out + ax * (rand() - 0.5) * 1.8, vz = nz * out + az * (rand() - 0.5) * 1.8;
+      const pt = at ? at(s, off) : null;
       this._drop(
-        cx + ax * s + nx * (0.08 + rand() * 0.45), cy + rand() * 0.2, cz + az * s + nz * (0.08 + rand() * 0.45),
-        this._birth(rand), vx, up, vz, 0.45 + 0.075 * up + rand() * 0.3,
-        0.007 + rand() * rand() * 0.032, 0.5 + rand() * 0.45, 0.08 + rand() * 0.6
+        pt ? pt.x : cx + ax * s + nx * off, cy + rand() * 0.16, pt ? pt.z : cz + az * s + nz * off,
+        this._birth(rand), vx, up, vz, sprayLife(up, rand) * 0.95,
+        0.006 + rand() * rand() * 0.026, 0.5 + rand() * 0.45, 0.08 + rand() * 0.6
+      );
+    }
+  }
+
+  /**
+   * A wave bursting against the outside of the hull: a low, fine mist thrown
+   * outward. Small soft sheets and a wide fan of tiny droplets leap off the hull
+   * skin at (x, y, z), spread sideways and away from the ship and level off
+   * close above the water - never a tall column, never back across the deck.
+   * `power` (~0.4..3) scales spread and amount more than height. (fx, fz) is
+   * the outward normal at the impact point and (lx, lz) the hull tangent; every
+   * particle starts a little way off the planking along the normal and is
+   * thrown within ±70° of it. `bias` (-1..1) leans the fan toward one side of
+   * the tangent when the wave strikes one bow harder or the wind carries it.
+   */
+  crash(x, y, z, fx, fz, lx, lz, power = 1, bias = 0) {
+    const rand = Math.random;
+    const p = clamp(power, 0.35, 3.2);
+    const k = this.emitScale * this._lodK;
+    const SPREAD = 1.22;                 // ±70° around the outward normal
+    const lift = 0.6 + p * 0.28;         // raised throws grow only gently with power
+    // Fan angle for a uniform draw u in [-1, 1], pushed toward the heavy side.
+    const fan = (u) => (u + bias * 0.42 * (1 - 0.7 * u * u)) * SPREAD;
+    // 1) Low soft sheets around the fan, with small round clumps for body.
+    const plumes = Math.max(3, Math.round(clamp(8 + p * 8.5, 9, 38) * k));
+    for (let i = 0; i < plumes; i++) {
+      const a = fan((i + 0.5) / plumes * 2 - 1) + (rand() - 0.5) * 0.3;
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const out = (1.3 + rand() * 2.6) * (0.55 + p * 0.34);
+      const up = Math.min(3.0, (0.45 + rand() * 1.75) * lift);
+      const along = (rand() - 0.5) * 2.2;           // spread along the hull tangent
+      const off = 0.3 + rand() * 0.6;               // start outside the planking
+      const ox = x + lx * along + fx * off, oz = z + lz * along + fz * off;
+      const vx = fx * ca * out + lx * sa * out, vz = fz * ca * out + lz * sa * out;
+      const birth = this._birth(rand);
+      this._plume(
+        ox, y - 0.1 + rand() * 0.25, oz, birth, vx, up, vz, sprayLife(up, rand),
+        (0.72 + rand() * 0.95) * (0.82 + p * 0.26), (0.24 + rand() * 0.36) * (0.6 + p * 0.24),
+        rand() * 2 - 1, 0.4 + rand() * 0.5
+      );
+      const clumps = 1 + (rand() < 0.5 ? 1 : 0);
+      for (let q = 0; q < clumps; q++) {
+        const s = 0.7 + rand() * 0.6;
+        const more = rand() * 0.35;
+        this._puff(
+          ox + fx * more + (rand() - 0.5) * 0.3, y - 0.05 + rand() * 0.3, oz + fz * more + (rand() - 0.5) * 0.3,
+          birth, vx * s, up * (0.8 + rand() * 0.3), vz * s, sprayLife(up * s, rand),
+          (0.72 + rand() * 0.8) * (0.85 + p * 0.24), (0.36 + rand() * 0.3) * (0.6 + p * 0.2),
+          rand() * Math.PI * 2, 0.45 + rand() * 0.5
+        );
+      }
+    }
+    // 2) A broad fan of loose fine droplets through and around the whole mist.
+    const drops = Math.max(8, Math.round(clamp(60 + p * 86, 70, 340) * k));
+    for (let i = 0; i < drops; i++) {
+      const a = fan(rand() * 2 - 1);
+      const ca = Math.cos(a), sa = Math.sin(a);
+      const out = (1.8 + rand() * 4.0) * (0.55 + p * 0.34);
+      const up = Math.min(3.6, (0.7 + rand() * 2.6) * lift);
+      const along = (rand() - 0.5) * 2.4;
+      const off = 0.25 + rand() * 0.65;
+      this._drop(
+        x + lx * along + fx * off, y + rand() * 0.2, z + lz * along + fz * off,
+        this._birth(rand), fx * ca * out + lx * sa * out, up, fz * ca * out + lz * sa * out,
+        sprayLife(up, rand), 0.006 + rand() * rand() * 0.026, 0.5 + rand() * 0.42, 0.08 + rand() * 0.6
       );
     }
   }
@@ -637,11 +735,15 @@ export class Spray {
     this._impact = Math.max(bowSlam * bowContact, this._impact * Math.exp(-dt * 3.1));
     const impact = this._impact;
     this.impact = impact;
+    // A wave face breaking over a buried bow while she drives: the hull is
+    // ploughing water up and back over itself even when the bow is not dropping.
+    const plunge = smoothstep(-0.05, 0.55, bowDepth) * smoothstep(0.4, 3.0, Math.abs(speed)) * bowContact;
+    this.plunge = plunge;
 
     // Surface speed at the ship (the travelling face lifts the thrown spray with it).
     const surfaceSpeed = clamp((ship.waveAt(0, 0, simTime + 0.006, seaState) - ship.waveAt(0, 0, simTime - 0.006, seaState)) / 0.012, -6, 6);
     let peakForce = 0;
-    const emitK = this.emitScale;
+    const emitK = this.emitScale * this._lodK;
     const stride = Math.max(1, this.stationStride | 0);
 
     for (const side of [-1, 1]) {
@@ -651,8 +753,8 @@ export class Spray {
         const aft = j > 11;
         // How much of the bow the station is: mirrors when she is making sternway.
         const bow = speed < -0.45 ? smoothstep(3.4, 6.0, lz) : 1 - smoothstep(-4.18, -0.81, lz);
-        // Stand the stations on this ship's own hull line, a hand's width outboard.
-        const lx = side * (hullHalfBeam(ship, lz) + 0.04);
+        // Stand the stations on this ship's own hull line, just outside the planking.
+        const lx = side * (hullHalfBeam(ship, lz) + 0.2);
         const p = ship._localToWorld(lx, lz);
         const stationY = ship.heave + lx * sr * cp - lz * sp - 0.04;
         const surface = ship.waveAt(lx, lz, simTime, seaState);
@@ -675,79 +777,127 @@ export class Spray {
         const shock = impact * (0.14 + 0.7 * bow) + smoothstep(0.15, 1.5, depth) * 0.3 + slam * (0.9 + 0.88 * bow);
         const force = contact * Math.min(2.23, running + shock);
         if (force > peakForce) peakForce = force;
-        // Spray is thrown only when a wave hits: a station washing over or the bow
-        // coming down into a swell. Calm running water leaves no plume behind.
-        const event = Math.max(slam, impact * (0.35 + 0.65 * bow)) * contact;
-        if (event < 0.06) continue;
         const lift = 1 - 0.19 * side * crosswind + 0.073 * Math.sin(5.36 * simTime + side * 1.96 + j * 0.26);
-        const jet = bow * smoothstep(0.34, 0.9, slam + 0.57 * impact) *
+
+        // ---- Side wash: as soon as she has way on, water sheers off both flanks as
+        // fine particles and low wisps of mist skittering outward off the planking,
+        // strongest at the bow and off the quarters, with the level of the swell.
+        const skim = contact * smoothstep(0.45, 5.2, Math.abs(speed)) * (0.3 + 0.8 * bow + (aft ? 0.45 : 0));
+        if (skim > 0.02) {
+          const flecks = Math.floor((dt * (4 + 15 * skim) * (0.6 + 0.4 * bow) + rand()) * emitK);
+          for (let k = 0; k < flecks; k++) {
+            const outboard = 0.05 + rand() * 0.3;
+            const along = (rand() - 0.5) * 0.7;
+            const x = p.x + lateralX * side * outboard + bowX * along;
+            const z = p.z + lateralZ * side * outboard + bowZ * along;
+            const h = surface;
+            // Thrown outboard only; along the hull it streams aft with her way.
+            const out = (1.0 + rand() * 2.0) * (0.55 + 0.45 * skim);
+            const alongV = speed * (aft ? -0.05 : 0.32 + 0.4 * bow) * (0.5 + rand() * 0.8) - (bow > 0.4 ? 0.22 * speed * rand() : 0);
+            const vx = lateralX * side * out + bowX * alongV;
+            const vz = lateralZ * side * out + bowZ * alongV;
+            // Stays low: a skitter over the waves, not a column.
+            const up = 0.3 + rand() * 0.5 + 0.65 * skim * (0.6 + 0.4 * lift);
+            const birth = this._birth(rand);
+            if (rand() < 0.5) {
+              this._plume(
+                x, h - 0.08 + rand() * 0.1, z, birth, vx * 0.7, up, vz * 0.7, sprayLife(up, rand) * 0.9,
+                0.42 + rand() * 0.5, (0.24 + rand() * 0.26) * (0.5 + 0.5 * skim), rand() * 2 - 1, 0.55 + rand() * 0.35
+              );
+            }
+            const n = 2 + Math.floor(rand() * 3 + skim * 2);
+            for (let i = 0; i < n; i++) {
+              const f = 0.6 + rand() * 0.8;
+              this._drop(
+                x + (rand() - 0.5) * 0.25, h + rand() * 0.12, z + (rand() - 0.5) * 0.25, birth,
+                vx * f + (rand() - 0.5) * 0.8, up * (0.55 + rand() * 0.8) + surfaceSpeed, vz * f + (rand() - 0.5) * 0.8,
+                sprayLife(up, rand) * (0.7 + rand() * 0.6), 0.006 + rand() * rand() * 0.024, 0.42 + rand() * 0.4, 0.25 + rand() * 0.5
+              );
+            }
+          }
+        }
+
+        // Spray is thrown in volume when a wave hits: a station washing over or the bow
+        // coming down into a swell. The steady side wash above covers running water.
+        const event = Math.max(slam, impact * (0.35 + 0.65 * bow), plunge * (0.3 + 0.7 * bow) * 0.92) * contact;
+        if (event < 0.06) continue;
+        const jet = bow * smoothstep(0.34, 0.9, Math.max(slam, 0.57 * impact + 0.62 * plunge)) *
           (0.55 + 0.45 * Math.cos(8.12 * simTime + 1.8 * j + side * 1.06));
         const clusters = Math.floor((dt * (9 + 42 * event) * (0.55 + 0.45 * bow) + rand()) * emitK);
         for (let k = 0; k < clusters; k++) {
           this.washCount++;
-          const outboard = 0.12 + rand() * 0.36;
-          const x = p.x + (rand() - 0.5) * 0.45 + lateralX * side * outboard;
-          const z = p.z + (rand() - 0.5) * 0.6 + lateralZ * side * outboard;
+          // Birth the parcel just outside the hull skin and let its throw always
+          // carry it away from the ship: it never starts inside the boat or
+          // travels inward across the deck.
+          const outboard = 0.06 + rand() * 0.34;
+          const along = (rand() - 0.5) * 0.6;
+          const x = p.x + lateralX * side * outboard + bowX * along;
+          const z = p.z + lateralZ * side * outboard + bowZ * along;
           const h = surface;
           // Each clump is a parcel of water thrown out and up off the hull: it leaves
           // the topsides, fans forward and aft so the burst has depth, and carries its
           // own puff and droplets, so it reads as volume from any viewing angle.
-          const out = 0.8 + (1.7 + rand() * 1.9) * event;
-          const sideway = (rand() - 0.5) * (1.1 + 2.6 * event);
-          const up = 0.75 + rand() * 0.75 + Math.min(4.9, (1.25 + rand() * 1.45) * event * (0.85 + 0.75 * bow * lift));
+          const out = 0.9 + (2.0 + rand() * 2.6) * event;
+          const sideway = (rand() - 0.5) * (1.4 + 3.2 * event);
+          // A hard hit throws a wide, low sheet out from the hull: enough lift to
+          // clear the waterline and skitter across the swell, never a tall column.
+          const up = 0.45 + rand() * 0.55 + Math.min(2.9, (1.15 + rand() * 1.55) * event * (0.85 + 0.9 * bow * lift));
           const lateral = side * out;
-          const forward = speed * (aft ? -0.08 : 0.37 + 0.36 * bow) * (0.64 + rand() * 0.67) + sideway;
+          // Driving water streams aft relative to the hull; when the bow buries itself
+          // some of each burst is shed back along the rails, sweeping past the sides.
+          const shed = bow > 0.4 ? (0.12 + 0.26 * event) * speed * rand() : 0;
+          const forward = speed * (aft ? -0.08 : 0.37 + 0.36 * bow) * (0.64 + rand() * 0.67) - shed + sideway;
           // Ship-local (lateral, forward) to world: +x → (cs, -sn), bow → (-sn, -cs).
           const vx = lateralX * lateral + bowX * forward, vz = lateralZ * lateral + bowZ * forward;
-          const size = (1.05 + rand() * 1.15) * (1.0 + event * 0.5 + bow * 0.35);
-          const life = 0.5 + 0.07 * up + rand() * 0.3;
+          const size = (0.85 + rand() * 0.9) * (1.0 + event * 0.45 + bow * 0.25);
+          const life = sprayLife(up, rand);
           const birth = this._birth(rand);
 
-          // 1) Puff: a round clump of thrown water lifted clear of the boat.
+          // 1) Puff: a low soft clump of thrown water lifted just clear of the swell.
           this._puff(
-            x, h - 0.08 + rand() * 0.3, z, birth, vx, up + surfaceSpeed, vz, life, size,
-            (0.6 + event * 0.32) * (0.5 + rand() * 0.7), rand() * Math.PI * 2, 0.42 + rand() * 0.5
+            x, h - 0.08 + rand() * 0.22, z, birth, vx, up + surfaceSpeed, vz, sprayLife(up, rand), size,
+            (0.5 + event * 0.28) * (0.5 + rand() * 0.7), rand() * Math.PI * 2, 0.48 + rand() * 0.42
           );
 
-          // 2) The clump's body: droplets riding out with the puff.
-          const parcel = Math.max(1, Math.round((3 + Math.floor(rand() * 4 + event * 4)) * emitK));
+          // 2) The clump's body: fine droplets riding out with the puff.
+          const parcel = Math.max(1, Math.round((4 + Math.floor(rand() * 4 + event * 6)) * emitK));
           for (let i = 0; i < parcel; i++) {
             this._drop(
-              x + (rand() - 0.5) * 0.35, h + rand() * 0.22, z + (rand() - 0.5) * 0.35, birth,
-              vx * (0.72 + rand() * 0.5) + (rand() - 0.5) * 0.7, up * (0.78 + rand() * 0.46) + surfaceSpeed,
-              vz * (0.72 + rand() * 0.5) + (rand() - 0.5) * 0.7,
-              life * (0.85 + rand() * 0.65), 0.011 + rand() * rand() * 0.034, 0.5 + rand() * 0.4, 0.3 + rand() * 0.45
+              x + (rand() - 0.5) * 0.35, h + rand() * 0.18, z + (rand() - 0.5) * 0.35, birth,
+              vx * (0.72 + rand() * 0.5) + (rand() - 0.5) * 0.8, up * (0.7 + rand() * 0.46) + surfaceSpeed,
+              vz * (0.72 + rand() * 0.5) + (rand() - 0.5) * 0.8,
+              life * (0.85 + rand() * 0.65), 0.009 + rand() * rand() * 0.028, 0.46 + rand() * 0.4, 0.3 + rand() * 0.45
             );
           }
 
-          // 3) Bow sheet: when a wave bursts head-on against the hull the wash stands
-          //    up as a flat fan against the bow, streaming out along the view.
+          // 3) Bow mist: when a wave bursts head-on against the hull a wide, low
+          //    spray of fine mist skates out along the waterline from the stem.
           if (jet > 0.25) {
-            const vy = Math.min(7.4, up * (1.15 + 0.3 * rand()) + 0.9 * jet);
+            const vy = Math.min(3.4, up * (1.05 + 0.3 * rand()) + 0.55 * jet);
             this._plume(
-              x, h - 0.12, z, birth, vx * 0.9, vy + surfaceSpeed, vz * 0.94, life * 1.15, size * 1.2,
-              0.44 * jet, rand() - 0.77, 0.48
+              x, h - 0.12, z, birth, vx * 1.08, vy + surfaceSpeed, vz * 1.08, sprayLife(vy, rand) * 1.05, size * 1.25,
+              0.38 * jet, rand() - 0.77, 0.5
             );
-            const flights = Math.floor(56 * jet * emitK);
+            const flights = Math.floor(64 * jet * emitK);
             for (let i = 0; i < flights; i++) {
-              const s = 0.75 + rand() * 0.46;
+              const s = 0.85 + rand() * 0.6;
               this._drop(
                 x + rand() * 0.45 - 0.22, h, z + rand() * 0.6 - 0.3, birth,
-                s * vx + rand() * 1.3 - 0.65, vy * (0.56 + 0.45 * rand()) + surfaceSpeed, s * vz + rand() * 1.3 - 0.65,
-                life * (0.8 + rand() * 0.5), 0.008 + rand() * rand() * 0.034, 0.42 + rand() * 0.38, 0.17 + rand() * 0.35
+                s * vx + rand() * 1.5 - 0.75, vy * (0.55 + 0.45 * rand()) + surfaceSpeed, s * vz + rand() * 1.5 - 0.75,
+                sprayLife(vy, rand) * 0.95, 0.007 + rand() * rand() * 0.028, 0.42 + rand() * 0.38, 0.2 + rand() * 0.35
               );
             }
           }
 
-          // 4) Loose fine droplets thrown through and around the burst.
-          const drops = Math.floor((3 + event * 14 + rand() * 2) * emitK);
+          // 4) Loose fine droplets thrown through and around the wash.
+          const drops = Math.floor((5 + event * 22 + rand() * 3) * emitK);
           for (let i = 0; i < drops; i++) {
             const a = rand(), f = 0.34 + rand() * 0.94;
             this._drop(
-              x + rand() * 0.3 - 0.15, h - 0.06 + rand() * 0.2, z + rand() * 0.36 - 0.18, birth,
-              vx * f + (rand() - 0.5) * (1.2 + 1.6 * event), up * (0.3 + a * 1.15) + rand() * 0.55 + surfaceSpeed,
-              vz * f + (rand() - 0.5) * (1.2 + 1.6 * event),
-              life * (0.65 + rand() * 0.75), 0.007 + rand() * rand() * rand() * 0.03, 0.46 + rand() * 0.44, rand() * 0.6
+              x + rand() * 0.3 - 0.15, h - 0.06 + rand() * 0.16, z + rand() * 0.36 - 0.18, birth,
+              vx * f + (rand() - 0.5) * (1.4 + 2.0 * event), up * (0.3 + a * 1.15) + rand() * 0.45 + surfaceSpeed,
+              vz * f + (rand() - 0.5) * (1.4 + 2.0 * event),
+              life * (0.65 + rand() * 0.75), 0.006 + rand() * rand() * rand() * 0.026, 0.46 + rand() * 0.44, rand() * 0.6
             );
           }
         }
@@ -764,7 +914,16 @@ export class Spray {
     // Horizontal breeze carries the spray downwind; a slight sink is part of the air.
     u.uWind.value.set(this.windX * 2.9, this.breezeSink, this.windZ * 2.9);
     const ship = this._ship;
-    if (ship) u.uHullY.value = ship.heave;
+    if (ship) {
+      u.uHullY.value = ship.heave;
+      // Emit LOD: full wash within ~50 m of the camera, thinning to about a third
+      // of the emitters out near 130 m, where individual parcels are sub-pixel.
+      const cam = this._camera;
+      if (cam) {
+        const d = Math.hypot(cam.position.x - ship.baseX, cam.position.y - ship.heave, cam.position.z - ship.baseZ);
+        this._lodK = clamp(1.42 - d / 92, 0.34, 1);
+      } else this._lodK = 1;
+    }
     // Age out the live tally pool.
     const life = this.life, alpha = this.alpha;
     for (let i = 0; i < MIRROR; i++) {
@@ -790,6 +949,9 @@ export class Spray {
 
   /** The ship whose hull height shades the spray (set from the frame loop). */
   setShip(ship) { this._ship = ship; }
+
+  /** Camera used to thin the emitters with distance (set once from the app). */
+  setCamera(camera) { this._camera = camera; }
 
   setViewport(height, fovDeg) {
     this.uniforms.uScale.value = height / (2 * Math.tan(THREE.MathUtils.degToRad(fovDeg) * 0.5));

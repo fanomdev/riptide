@@ -230,6 +230,7 @@ export class Ship {
     this._sprayClock = 0;
     this._crestClock = 0;
     this._splashClock = 0;
+    this._foamClock = 0;
     this.splashCount = 0;
     this._prevClear = null;
     // Riding and flying off big swells.
@@ -268,8 +269,10 @@ export class Ship {
     const ropeMat = new THREE.MeshStandardMaterial({ color: 0x241a12, roughness: 0.95 });
     const ropeLineMat = new THREE.LineBasicMaterial({ color: 0x241a12, transparent: true, opacity: 0.85 });
     const glowMat = new THREE.MeshStandardMaterial({ color: 0xffc66a, emissive: 0xff9636, emissiveIntensity: 1.35, roughness: 0.45 });
-    const sailMat = new THREE.MeshStandardMaterial({ map: sailTexture(false), roughness: 0.93, side: THREE.DoubleSide, color: 0xfbf6ea, emissive: 0x5b4a2e, emissiveIntensity: 0.3 });
-    const mainSailMat = new THREE.MeshStandardMaterial({ map: sailTexture(true), roughness: 0.93, side: THREE.DoubleSide, color: 0xfbf6ea, emissive: 0x5b4a2e, emissiveIntensity: 0.3 });
+    // Sunlit canvas glows; even in shade the cloth keeps a warm cream lift instead of
+    // going grey-green, so the sails read bright from every heading.
+    const sailMat = new THREE.MeshStandardMaterial({ map: sailTexture(false), roughness: 0.93, side: THREE.DoubleSide, color: 0xfbf6ea, emissive: 0x6b5533, emissiveIntensity: 0.42 });
+    const mainSailMat = new THREE.MeshStandardMaterial({ map: sailTexture(true), roughness: 0.93, side: THREE.DoubleSide, color: 0xfbf6ea, emissive: 0x6b5533, emissiveIntensity: 0.42 });
 
     const addMesh = (geo, mat, x = 0, y = 0, z = 0, parent = group) => {
       const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); parent.add(m); return m;
@@ -922,6 +925,19 @@ export class Ship {
     return { x: this.baseX + lx * c + lz * s, z: this.baseZ - lx * s + lz * c };
   }
 
+  /** Half beam of the hull planking at ship-local z (0 at the stern .. stations to the bow). */
+  hullHalfBeamAt(lz) {
+    const sec = this._sec;
+    if (!sec || !sec.length) return 1.62;
+    if (lz <= sec[sec.length - 1].z) return sec[sec.length - 1].w;
+    if (lz >= sec[0].z) return sec[0].w;
+    for (let i = 1; i < sec.length; i++) {
+      const a = sec[i - 1], b = sec[i];      // sections run stern (+z) to bow (-z)
+      if (lz <= a.z && lz >= b.z) return a.w + (b.w - a.w) * ((a.z - lz) / (a.z - b.z));
+    }
+    return 1.62;
+  }
+
   /** Advance sailing physics and cloth animation. Returns nothing; state lives on the ship. */
   update(dt, time, seaState, elapsed, env = {}) {
     const input = env.input || {};
@@ -1138,9 +1154,26 @@ export class Ship {
     this._sprayClock += dt;
     if (spray && moving && speedRatio > 0.18 && this._sprayClock >= 0.18) {
       this._sprayClock = 0;
-      const bow = this._localToWorld(0, -6.3);
+      // Just ahead of the stem (the hull runs to z = -7.2), thrown outward along the bow.
+      const bow = this._localToWorld(0, -7.45 * dir);
       const y = this.ocean?.heightAt(bow.x, bow.z) ?? 0;
-      spray.burst(bow.x, y + 0.18, bow.z, 1.2 + speedRatio * 2.2, 0.42 + speedRatio * 0.28);
+      spray.burst(bow.x, y + 0.18, bow.z, 1.2 + speedRatio * 2.2, 0.42 + speedRatio * 0.28, fx * dir, fz * dir);
+    }
+    // ---- Bow whitewater: torn foam patches spill off both sides of the stem while she
+    // drives, trailing back along the planking, spreading and dissolving on the swell.
+    this._foamClock += dt;
+    if (this.ocean?.addFoam && this.speed > 0.5 && speedRatio > 0.12 && this._foamClock >= 0.16) {
+      this._foamClock = 0;
+      const side = Math.random() < 0.5 ? -1 : 1;
+      const lzF = side > 0 ? -5.15 : -5.9;
+      const lx = side * (this.hullHalfBeamAt(lzF) + 0.32 + Math.random() * 0.3);
+      const fp = this._localToWorld(lx, lzF);
+      const k = 0.42 + 0.58 * Math.min(1, speedRatio) + (spray ? Math.min(0.35, (spray.impact || 0) * 0.7) : 0);
+      this.ocean.addFoam(fp.x, fp.z, k * 0.8, this.ocean.time);
+      if (Math.random() < 0.45) {
+        const st = this._localToWorld(side * 0.2, -7.75);
+        this.ocean.addFoam(st.x, st.z, k * 0.7, this.ocean.time);
+      }
     }
     // ---- Wave splash: going over a swell makes the bow and both sides throw water ----
     // Track the bow's clearance over the water beneath it (0 at rest). After a crest
@@ -1158,11 +1191,16 @@ export class Ship {
         const slamRate = 0.30 + 0.34 * gain;
         this._splashClock += dt;
         const inWater = clear < 0.24 + 0.2 * gain && clear > -(0.45 + 0.6 * gain);
-        if (drop > slamRate && inWater && this._splashClock > 0.40) {
+        // Two ways a wave hits the bow: the bow dropping into a trough, or a
+        // crest ahead building over the stem and burying it while she drives on.
+        const buriedK = Math.max(0, (-clear - (0.1 + 0.26 * gain)) / (0.32 + 0.32 * gain));
+        const slamK = Math.max(0, drop / slamRate - 0.72);
+        const driving = Math.abs(this.speed) > 0.8;
+        if (inWater && this._splashClock > 0.40 && (drop > slamRate || (buriedK > 0 && driving))) {
           this._splashClock = 0;
           const drive = clamp(Math.abs(this.speed) / MAX_FORWARD, 0, 1);
-          const power = clamp((drop / slamRate - 0.72) * (0.55 + 0.8 * drive) * (0.65 + 0.4 * gain) + 0.22, 0.22, 2.3);
-          this._emitSplash(spray, power);
+          const power = clamp(Math.max(slamK, buriedK * 1.05) * (0.55 + 0.8 * drive) * (0.65 + 0.4 * gain) + 0.22, 0.22, 2.3);
+          this._emitSplash(spray, power, simTime, seaState);
         }
       }
       // Hull wash: water climbing into the hull along both sides throws spray,
@@ -1198,47 +1236,91 @@ export class Ship {
     const fx = -s, fz = -c;    // bow direction
     const lx = c, lz = -s;     // starboard
     const surf = (pt) => this.ocean?.heightAt(pt.x, pt.z) ?? this.heave;
-    // Walls of water thrown up all round the hull: bow, stern and both sides fore and aft.
-    const walls = [
-      [0, -6.2, fx, fz, 4.6], [0, 6.5, -fx, -fz, 4.6],
-      [-1.75, -1.5, -lx, -lz, 5.5], [1.75, -1.5, lx, lz, 5.5],
-      [-1.75, 2.3, -lx, -lz, 5.5], [1.75, 2.3, lx, lz, 5.5],
-    ];
+    // Low mist thrown off the outside of the hull all round her: bow, stern and
+    // both sides, each standing on the outer planking and fanning away from the
+    // ship so the burst never comes from inside the boat. The bow and stern sheets
+    // sit just clear of the ends of the hull (the stem ends at local z -7.2, the
+    // transom at +5.6), and the side sheets follow the curve of the planking.
+    const walls = [[0, -8.8, fx, fz, 3.2], [0, 7.9, -fx, -fz, 4.0]];
     for (const [px, pz, nx, nz, width] of walls) {
       const pt = this._localToWorld(px, pz);
       const y = Math.max(surf(pt), this.heave - 0.25);
-      spray.curtain(pt.x, y, pt.z, nx, nz, fx, fz, width, power);
-      spray.curtain(pt.x, y + 0.1, pt.z, nx, nz, fx, fz, width, power * 0.72);
+      spray.curtain(pt.x, y, pt.z, nx, nz, fx, fz, width, power * 0.9);
+      spray.curtain(pt.x, y + 0.08, pt.z, nx, nz, fx, fz, width, power * 0.62);
     }
-    // A crown of heavy drops over the whole hull, with mist above it.
-    for (const [ox, oz] of [[0, -2.8], [0, 1.2], [-0.9, -0.8], [0.9, -0.8]]) {
-      const pt = this._localToWorld(ox, oz);
-      spray.burst(pt.x, Math.max(surf(pt), this.heave - 0.3), pt.z, 6 + power * 1.8, 1.4 + power * 0.35);
+    for (const side of [-1, 1]) {
+      const nx = lx * side, nz = lz * side;
+      for (const [lzOff, width] of [[-4.0, 4.4], [-0.8, 4.8], [2.6, 4.2]]) {
+        const pt = this._localToWorld(side * (this.hullHalfBeamAt(lzOff) + 0.14), lzOff);
+        // s runs toward the bow (local -z); each parcel rides the beam at its own lz.
+        const at = (s, off) => {
+          const lzAt = clamp(lzOff - s, -7.15, 5.55);
+          return this._localToWorld(side * (this.hullHalfBeamAt(lzAt) + 0.14 + off), lzAt);
+        };
+        const y = Math.max(surf(pt), this.heave - 0.25);
+        spray.curtain(pt.x, y, pt.z, nx, nz, fx, fz, width, power, at);
+        spray.curtain(pt.x, y + 0.08, pt.z, nx, nz, fx, fz, width, power * 0.72, at);
+      }
     }
+    // The touchdown throws a tall out-and-up fan off the bow and off the stern too,
+    // high enough to be seen from the chase camera behind the ship.
+    const bowPt = this._localToWorld(0, -7.4), sternPt = this._localToWorld(0, 6.5);
+    spray.crash(bowPt.x, Math.max(surf(bowPt), this.heave - 0.25), bowPt.z, fx, fz, lx, lz, 0.8 + power * 0.42);
+    spray.crash(sternPt.x, Math.max(surf(sternPt), this.heave - 0.25), sternPt.z, -fx, -fz, lx, lz, 0.6 + power * 0.32);
     this.splashCount++;
     this._splashClock = 0;
   }
 
   /** Throw water off the bow and down both sides when the hull slams over a swell. */
-  _emitSplash(spray, power) {
+  _emitSplash(spray, power, simTime = 0, seaState = 1) {
     const c = Math.cos(this.yaw), s = Math.sin(this.yaw);
     const fx = -s, fz = -c;   // bow direction in world space
     const lx = c, lz = -s;    // ship's starboard (+x local) in world space
     const p = clamp(power, 0.2, 2.3);
     const surfY = (pt) => (this.ocean?.heightAt(pt.x, pt.z) ?? this.heave);
 
-    // Bow: a wide fan thrown forward, lifting high over the stem.
-    const bow = this._localToWorld(0, -6.25);
-    const bowY = Math.max(surfY(bow), this.heave + Math.sin(this.pitch) * 6.25 - 0.25);
-    spray.curtain(bow.x, bowY, bow.z, fx, fz, lx, lz, 1.5 + 0.45 * p, p * 1.1 + 0.25);
+    // Impact asymmetry: the swell is rarely level across the bow, and the wind
+    // carries the mist. Read both bow shoulders and lean the burst toward the
+    // heavier side (starboard = +x local = +tangent), with the crosswind's push.
+    const bowHalf = this.hullHalfBeamAt(-6.3) * 0.92;
+    const bowL = this.waveAt(-bowHalf, -6.3, simTime, seaState);
+    const bowR = this.waveAt(bowHalf, -6.3, simTime, seaState);
+    const gain = seaAmplitude(seaState);
+    let lean = clamp((bowR - bowL) / (0.5 + 0.35 * gain), -1, 1) * 0.8;
+    const windMag = Math.hypot(spray.windX || 0, spray.windZ || 0);
+    if (windMag > 1e-4) lean += clamp(((spray.windX || 0) * lx + (spray.windZ || 0) * lz) / windMag, -1, 1) * 0.45;
+    lean = clamp(lean, -1, 1);
 
-    // Both sides: two overlapping curtains along the forward half of the hull.
+    // Bow: a low burst of water off the stem, just ahead of the planking and
+    // thrown out around the bow (never back across the deck).
+    const BOW_OUT = 7.4;                 // local z just ahead of the stem (hull ends at -7.2)
+    const bow = this._localToWorld(0, -BOW_OUT);
+    const bowY = Math.max(surfY(bow), this.heave + Math.sin(this.pitch) * BOW_OUT - 0.25);
+    spray.crash(bow.x, bowY, bow.z, fx, fz, lx, lz, 0.75 + p * 0.85, lean);
+    // Torn whitewater patches scattered off the stem and down both bows.
+    if (this.ocean?.addFoam) {
+      const kf = 0.55 + p * 0.35;
+      this.ocean.addFoam(bow.x, bow.z, kf, this.ocean.time);
+      for (const side of [-1, 1]) {
+        const pt = this._localToWorld(side * (this.hullHalfBeamAt(-4.6) + 0.35), -4.6);
+        this.ocean.addFoam(pt.x, pt.z, kf * (0.7 + 0.3 * Math.max(0, side * lean)), this.ocean.time);
+      }
+    }
+
+    // Both sides: overlapping banks along the hull and smaller sheets off the
+    // stern quarters, standing on the outer planking and fanning outboard.
     this.splashCount++;
     for (const side of [-1, 1]) {
       const nx = lx * side, nz = lz * side;
-      for (const [lzOff, width] of [[-4.2, 3.0], [-1.0, 3.6]]) {
-        const pt = this._localToWorld(side * 1.62, lzOff);
-        spray.curtain(pt.x, surfY(pt) + 0.05, pt.z, nx, nz, fx, fz, width, p * 0.92);
+      for (const [lzOff, width, k] of [[-4.2, 3.0, 1.25], [-1.0, 3.6, 1.12], [2.2, 2.8, 0.82]]) {
+        const pt = this._localToWorld(side * (this.hullHalfBeamAt(lzOff) + 0.14), lzOff);
+        // Each parcel rides the curved planking: s runs toward the bow (local -z)
+        // and the outboard offset grows with the half beam at its own station.
+        const at = (s, off) => {
+          const lzAt = clamp(lzOff - s, -7.15, 5.55);
+          return this._localToWorld(side * (this.hullHalfBeamAt(lzAt) + 0.14 + off), lzAt);
+        };
+        spray.curtain(pt.x, surfY(pt) + 0.05, pt.z, nx, nz, fx, fz, width, p * k, at);
       }
     }
   }

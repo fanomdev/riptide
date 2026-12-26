@@ -26,6 +26,7 @@
 import * as THREE from 'three';
 import { clamp, smoothstep } from './math.js';
 import { createLightUniforms, createRayMaterial, RAY_OVERLAY_FRAG } from './underwater/light.js';
+import { FILMIC_GRADE } from './shaders/grade.js';
 
 const MIST_RATE = 2.4;         // mist flash decay (seconds to fade)
 const SURFACE_COOLDOWN = 0.9;  // seconds between surface triggers
@@ -83,6 +84,8 @@ const GLASS_FRAG = /* glsl */ `
   uniform vec3 uDeepTint;
   uniform vec3 uSkyTint;
   varying vec2 vUv;
+
+  ${FILMIC_GRADE}
 
   float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -233,6 +236,7 @@ const GLASS_FRAG = /* glsl */ `
     gl_FragColor = vec4(max(col, 0.0), 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
+    gl_FragColor.rgb = filmGrade(gl_FragColor.rgb, vUv);
   }`;
 
 export function createCameraLens({ scene, camera, underwater, audio = null, sky = null, ocean = null, light: sharedLight = null }) {

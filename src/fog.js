@@ -15,6 +15,7 @@
  */
 import * as THREE from 'three';
 import { clamp, smoothstep } from './math.js';
+import { FILMIC_GRADE } from './shaders/grade.js';
 
 const QUAD_VERT = /* glsl */ `
   varying vec2 vUv;
@@ -29,8 +30,10 @@ const FOG_FRAG = /* glsl */ `
   uniform sampler2D uScene;
   uniform sampler2D uDepth;
   uniform mat4 uInvProj;
+  uniform mat4 uProj;
   uniform mat4 uCamWorld;
   uniform vec3 uCamPos;
+  uniform float uAO;          // screen-space ambient occlusion strength (0 = off)
   uniform vec3 uSunDir;
   uniform vec3 uSunColor;
   uniform vec3 uFogColor;
@@ -41,6 +44,8 @@ const FOG_FRAG = /* glsl */ `
   uniform float uTime;
   uniform vec2 uWind;
   varying vec2 vUv;
+
+  ${FILMIC_GRADE}
 
   float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -59,16 +64,57 @@ const FOG_FRAG = /* glsl */ `
     return s / 0.875;
   }
 
-  // Extinction per metre at a point in the fog volume.
-  float fogDensity(vec3 p) {
-    float y = max(p.y, 0.0);
-    float base = exp(-y / uHeight);
-    if (base < 0.003) return 0.0;
+  // Patchiness of the mist (how thick the drifting banks are) at a point.
+  float bankFactor(vec3 p) {
     // Banks drift downwind and climb slightly with height, so the layer rolls and lifts.
     vec2 q = (p.xz - uWind * uTime) * 0.034 + vec2(3.7, 1.9);
-    float n = fbm(q + vec2(y * 0.05, -y * 0.03));
+    float n = fbm(q + vec2(p.y * 0.05, -p.y * 0.03));
     float banks = smoothstep(0.34, 0.80, n);
-    return uDensity * base * (0.32 + 1.6 * banks) * (0.72 + 0.28 * n);
+    return (0.32 + 1.6 * banks) * (0.72 + 0.28 * n);
+  }
+
+  // Screen-space ambient occlusion read from the scene depth: finds the near
+  // occluders around each pixel (rigging, spars, the hull's own recesses) and
+  // darkens the creases they hide from the sky. Only the near field (the ship and
+  // close islands) is darkened; the sky and far sea are left alone. The depth
+  // gradient gives the surface normal, so no extra normal buffer is needed.
+  float ambientOcclusion(vec3 vpos, float depth) {
+    // Derivatives first, in uniform control flow (they are undefined after a branch).
+    // Clamp them so a silhouette against the sky cannot blow up the normal.
+    vec3 dx = clamp(dFdx(vpos), vec3(-6.0), vec3(6.0));
+    vec3 dy = clamp(dFdy(vpos), vec3(-6.0), vec3(6.0));
+    if (uAO <= 0.001 || depth >= 0.99999) return 1.0;
+    float dist = -vpos.z;
+    if (dist < 0.2 || dist > 260.0) return 1.0;
+    float radius = clamp(dist * 0.05, 0.22, 1.6);
+    vec3 cr = cross(dx, dy);
+    float cl = length(cr);
+    if (cl < 1.0e-10) return 1.0;
+    vec3 n = cr / cl;
+    if (dot(n, vpos) > 0.0) n = -n;                 // face the eye
+    vec3 up = abs(n.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+    vec3 t = normalize(cross(up, n));
+    vec3 b = cross(n, t);
+    float rot = hash12(gl_FragCoord.xy) * 6.2831853;
+    float occ = 0.0;
+    for (int i = 0; i < 12; i++) {
+      float fi = float(i);
+      float a = rot + fi * 2.3999632;               // golden-angle spiral around the normal
+      float cz = mix(0.22, 1.0, (fi + 0.5) / 12.0); // more samples close to the normal
+      float sr = sqrt(max(0.0, 1.0 - cz * cz));
+      vec3 k = t * (cos(a) * sr) + b * (sin(a) * sr) + n * cz;
+      float sc = (i % 3 == 0) ? 0.32 : ((i % 3 == 1) ? 0.64 : 1.0);
+      vec3 sp = vpos + k * (radius * sc);
+      vec4 clip = uProj * vec4(sp, 1.0);
+      vec2 suv = clip.xy / max(clip.w, 1.0e-5) * 0.5 + 0.5;
+      if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0) continue;
+      float sd = texture2D(uDepth, suv).x;
+      vec4 sv = uInvProj * vec4(suv * 2.0 - 1.0, sd * 2.0 - 1.0, 1.0);
+      sv /= sv.w;
+      float range = smoothstep(0.0, 1.0, radius / max(0.0001, abs(sv.z - vpos.z)));
+      occ += (sv.z >= sp.z + 0.035 ? 1.0 : 0.0) * range;
+    }
+    return 1.0 - clamp(occ / 12.0 * 1.45, 0.0, 0.78) * uAO;
   }
 
   void main() {
@@ -78,6 +124,10 @@ const FOG_FRAG = /* glsl */ `
     vec4 view = uInvProj * vec4(ndc, depth * 2.0 - 1.0, 1.0);
     view /= view.w;
     vec3 world = (uCamWorld * vec4(view.xyz, 1.0)).xyz;
+    // Ambient occlusion on the air-side near scene only (the ship's recesses,
+    // deck and rigging). Plants and the seabed seen through the water write depth
+    // as silhouettes, so occluding them would ring their outlines with dark halos.
+    scene *= mix(1.0, ambientOcclusion(view.xyz, depth), smoothstep(-0.15, 0.6, world.y));
     vec3 ray = world - uCamPos;
     float tScene = length(ray);
     vec3 dir = ray / max(tScene, 1e-4);
@@ -93,12 +143,24 @@ const FOG_FRAG = /* glsl */ `
 
     vec3 col = scene;
     float tEnd = min(tScene, 640.0);
-    float tStart = 1.2;
-    if (uDensity > 0.00001 && tEnd > tStart) {
+    float tStart = 1.0;
+    // Clip the walk to the layer where the mist actually lives (it is spent by
+    // 5.8 scale heights). A ray climbing out of the layer stops at its top, and a
+    // ray above the layer looking up sees no mist at all. Without this, an upward
+    // ray still marched hundreds of metres into empty air, and whichever slice a
+    // pixel's jitter happened to land back down in the layer decided whether that
+    // pixel saw fog - speckling the sky in storm.
+    float yTop = 5.8 * uHeight;
+    if (dir.y > 1.0e-4) {
+      tEnd = min(tEnd, max((yTop - uCamPos.y) / dir.y, 0.0));
+    } else if (dir.y < -1.0e-4 && uCamPos.y > yTop) {
+      tStart = max(tStart, (yTop - uCamPos.y) / dir.y);
+    }
+    if (uDensity > 1.0e-5 && tEnd > tStart) {
       const int STEPS = FOG_STEPS;
-      float dt = (tEnd - tStart) / float(STEPS);
-      // Static per-pixel offset so the thick slices never band into rings.
-      float jitter = hash12(gl_FragCoord.xy);
+      float span = tEnd - tStart;
+      float invH = 1.0 / uHeight;
+      float slope = dir.y * invH;            // height exponent per metre travelled
       float mu = dot(dir, uSunDir);
       // Forward scattering: a warm glow looking toward the sun, soft light elsewhere.
       float phase = 0.42 + 2.1 * pow(max(mu, 0.0), 6.0) + 0.55 * pow(max(mu, 0.0), 2.0);
@@ -106,8 +168,22 @@ const FOG_FRAG = /* glsl */ `
       float T = 1.0;
       vec3 acc = vec3(0.0);
       for (int i = 0; i < STEPS; i++) {
-        float t = tStart + (float(i) + jitter) * dt;
-        float ext = fogDensity(uCamPos + dir * t) * dt;
+        // Quadratic slice spacing: short slices near the eye where the light still
+        // gets through, longer ones far out where the mist has already swallowed the
+        // scene. Slices are deterministic (no per-pixel jitter) and the height falloff
+        // exp(-y / uHeight) is integrated exactly across each slice, so the grain is
+        // gone even in a dense storm.
+        float u0 = float(i) / float(STEPS), u1 = float(i + 1) / float(STEPS);
+        float ta = tStart + span * u0 * u0;
+        float tb = tStart + span * u1 * u1;
+        float ya = max(uCamPos.y + dir.y * ta, 0.0);
+        float yb = max(uCamPos.y + dir.y * tb, 0.0);
+        float e0 = exp(-ya * invH), e1 = exp(-yb * invH);
+        float hInt = abs(slope) > 1.0e-4 ? (e0 - e1) / slope : e0 * (tb - ta);
+        float tm = 0.5 * (ta + tb);
+        vec3 pm = uCamPos + dir * tm;
+        pm.y = max(pm.y, 0.0);
+        float ext = uDensity * bankFactor(pm) * max(hInt, 0.0);
         float stepT = exp(-ext);
         acc += T * (1.0 - stepT) * light;
         T *= stepT;
@@ -117,6 +193,7 @@ const FOG_FRAG = /* glsl */ `
     gl_FragColor = vec4(max(col, 0.0), 1.0);
     #include <tonemapping_fragment>
     #include <colorspace_fragment>
+    gl_FragColor.rgb = filmGrade(gl_FragColor.rgb, vUv);
   }
 `;
 
@@ -130,8 +207,10 @@ export function createFog() {
     uScene: { value: null },
     uDepth: { value: null },
     uInvProj: { value: new THREE.Matrix4() },
+    uProj: { value: new THREE.Matrix4() },
     uCamWorld: { value: new THREE.Matrix4() },
     uCamPos: { value: new THREE.Vector3() },
+    uAO: { value: 1 },
     uSunDir: { value: new THREE.Vector3(0, 0.4, -1) },
     uSunColor: { value: new THREE.Color('#ffe3bd') },
     uFogColor: { value: new THREE.Color('#b6dbef') },
@@ -184,6 +263,7 @@ export function createFog() {
   let steps = 12;            // march steps compiled into the fog shader
   let clearPass = true;      // whether thin clear-day haze uses the volume pass at all
   let clearAir = true;       // weather is clear (no rain or storm in the target blend)
+  let scale = 1;             // player fog slider: 0 = no mist, 1 = weather's own level, up to 3
   const wind = new THREE.Vector2(0, 0);
 
   /** Blend the fog in with weather, sun, wind and lightning; returns its strength. */
@@ -191,7 +271,7 @@ export function createFog() {
     const step = clamp(dt, 0, 0.08);
     const rain = weather ? weather.rain || 0 : 0;
     const storm = weather ? weather.storm || 0 : 0;
-    const target = FOG_CLEAR + rain * FOG_RAIN + storm * FOG_STORM;
+    const target = (FOG_CLEAR + rain * FOG_RAIN + storm * FOG_STORM) * scale;
     clearAir = rain < 0.01 && storm < 0.01;
     density += (target - density) * (1 - Math.exp(-step * 1.1));
     wind.set(windX, windZ);
@@ -224,7 +304,9 @@ export function createFog() {
   /** True when the fog pass should replace the ordinary frame draw. */
   function shouldRender(lens, under) {
     if (!ready || density * strength < 0.00004) return false;
-    if (!clearPass && clearAir) return false;      // light graphics tiers skip clear-day haze
+    // Light graphics tiers skip the thin clear-day haze, unless the player has turned
+    // the fog slider up beyond the weather's own level.
+    if (!clearPass && clearAir && scale < 1.05) return false;
     if (under > 0.02) return false;
     if (lens && (lens.compositing || lens.rays || lens.mesh.visible)) return false;
     return true;
@@ -254,14 +336,20 @@ export function createFog() {
     renderer.info.autoReset = autoReset;
   }
 
-  /** Graphics tier: march steps in the fog shader and whether clear air runs the pass. */
-  function setQuality({ steps: s = steps, clearPass: c = clearPass } = {}) {
+  /** Player fog slider: scales the weather's own density (0 = off, 1 = normal, 3 = thick). */
+  function setScale(v) {
+    scale = clamp(Number.isFinite(v) ? v : 1, 0, 3);
+  }
+
+  /** Graphics tier: march steps, whether clear air runs the pass, and AO strength. */
+  function setQuality({ steps: s = steps, clearPass: c = clearPass, ao: a = uniforms.uAO.value } = {}) {
     if (s !== steps) {
       steps = s;
       material.defines.FOG_STEPS = s;
       material.needsUpdate = true;
     }
     clearPass = c;
+    uniforms.uAO.value = clamp(Number.isFinite(a) ? a : 1, 0, 1.5);
   }
 
   /** Called by the frame loop before rendering: camera matrices + clock. */
@@ -269,6 +357,7 @@ export function createFog() {
     camera.updateMatrixWorld();
     uniforms.uTime.value = time;
     uniforms.uInvProj.value.copy(camera.projectionMatrixInverse);
+    uniforms.uProj.value.copy(camera.projectionMatrix);
     uniforms.uCamWorld.value.copy(camera.matrixWorld);
     uniforms.uCamPos.value.setFromMatrixPosition(camera.matrixWorld);
   }
@@ -282,8 +371,11 @@ export function createFog() {
     render,
     setFrame,
     setQuality,
+    setScale,
     get steps() { return steps; },
     get clearPass() { return clearPass; },
+    get ao() { return uniforms.uAO.value; },
+    get scale() { return scale; },
     get density() { return density * strength; },
     get strength() { return strength; },
     get active() { return density * strength >= 0.00004; },

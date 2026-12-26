@@ -204,6 +204,7 @@ export const OCEAN_FRAG = /* glsl */ `
   uniform float uRippleSize;
   uniform float uRippleScale;
   uniform vec4 uRings[10];
+  uniform vec4 uFoamP[14];   // whitewater patches: xy world pos, z birth time, w strength
 
   ${WAVES}
   ${WAKE}
@@ -460,6 +461,23 @@ export const OCEAN_FRAG = /* glsl */ `
         float inner = smoothstep(r * 0.6, 0.0, d) * exp(-age * 2.4) * 0.32;
         float lace = smoothstep(0.26, 0.74, foamTexB * 0.5 + foamTexA * 0.5 + 0.12);
         foam += (band + inner) * ring.w * (0.22 + 0.82 * lace);
+      }
+    }
+    // Whitewater thrown off the bow and flanks: each patch spreads out from where
+    // it was born, drifts down the swell like the lace does, and dissolves from
+    // the middle outward until it is a faint broken ring.
+    for (int i = 0; i < 14; i++) {
+      vec4 fp = uFoamP[i];
+      float age = uTime - fp.z;
+      if (fp.w > 0.0 && age > 0.0 && age < 4.8) {
+        vec2 c = fp.xy + vec2(0.942755, -0.333487) * (age * 0.8);
+        float r = 0.6 + age * 1.3;
+        float d = length(vBase - c);
+        float blob = 1.0 - smoothstep(r * 0.28, r, d);
+        float hole = 1.0 - smoothstep(0.0, r * 0.8, d);
+        float life = smoothstep(0.0, 0.2, age) * exp(-age * 0.7);
+        float lace = smoothstep(0.26, 0.74, foamTexB * 0.54 + foamTexA * 0.54);
+        foam += blob * (0.34 + 0.66 * lace) * (1.0 - 0.5 * hole * smoothstep(1.0, 4.0, age)) * life * fp.w * 0.8;
       }
     }
     // ---- Rain: tiny expanding crown rings scattered over the near surface ----

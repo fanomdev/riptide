@@ -39,6 +39,7 @@ export const PRESETS = {
     kelpLods: [true, false, false], kelpAbove: false, reefAbove: false,
     rainStreaks: 0.5, bubbles: 0.5, snow: 0.5,
     reflectionWidth: 384, rayScale: 0.34, lensSheet: false,
+    shadow: 512, ao: 0.6,
   },
   medium: {
     label: 'Medium',
@@ -49,6 +50,7 @@ export const PRESETS = {
     kelpLods: [true, true, false], kelpAbove: false, reefAbove: true,
     rainStreaks: 0.75, bubbles: 0.75, snow: 0.75,
     reflectionWidth: 576, rayScale: 0.42, lensSheet: true,
+    shadow: 1024, ao: 0.85,
   },
   high: {
     label: 'High',
@@ -59,6 +61,7 @@ export const PRESETS = {
     kelpLods: [true, true, true], kelpAbove: true, reefAbove: true,
     rainStreaks: 1, bubbles: 1, snow: 1,
     reflectionWidth: 768, rayScale: 0.5, lensSheet: true,
+    shadow: 2048, ao: 1,
   },
 };
 

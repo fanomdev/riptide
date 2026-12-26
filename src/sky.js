@@ -79,6 +79,17 @@ export class Sky {
 
     this.sunLight = new THREE.DirectionalLight(0xffe9cf, 2.8);
     this.sunLight.target.position.set(0, 0, -4);
+    // Key-light shadows: a tight shadow box that follows the ship (setKeyTarget), so the
+    // hull, spars and sails throw crisp shadows across the deck that swing with the sun.
+    this.sunLight.castShadow = true;
+    const sh = this.sunLight.shadow;
+    sh.mapSize.set(2048, 2048);
+    sh.camera.left = -18; sh.camera.right = 18;
+    sh.camera.top = 18; sh.camera.bottom = -18;
+    sh.camera.near = 70; sh.camera.far = 180;
+    sh.bias = -0.0006;
+    sh.normalBias = 0.045;
+    sh.camera.updateProjectionMatrix();
     scene.add(this.sunLight, this.sunLight.target);
     this.hemi = new THREE.HemisphereLight(0xb9dcf6, 0x214254, 1.05);
     scene.add(this.hemi);
@@ -108,6 +119,21 @@ export class Sky {
   setWeather(weather) {
     this.dark = weather.dark;
     this.overcast = clamp(weather.overcast, 0, 1);
+  }
+
+  /** Centre the sun's shadow box on the ship so her shadows stay crisp wherever she sails. */
+  setKeyTarget(x, y, z) {
+    this.sunLight.target.position.set(x, y, z);
+    this.sunLight.target.updateMatrixWorld();
+  }
+
+  /** Shadow map resolution chosen by the graphics tier (follows quality.preset.shadow). */
+  setShadowQuality(size) {
+    const sh = this.sunLight.shadow;
+    if (!(size > 0) || sh.mapSize.x === size) return;
+    sh.mapSize.set(size, size);
+    // Force three to allocate the new map at the new resolution on the next shadow pass.
+    if (sh.map) { sh.map.dispose(); sh.map = null; }
   }
 
   /** Underwater blend (0 above water .. 1 below) and the haze colour the dome fades to. */
@@ -176,6 +202,8 @@ export class Sky {
     // Scene lights: dim and cool in gloom, then blown out for an instant by a flash.
     this.sunLight.color.copy(this.sunColor);
     this.sunLight.intensity = this.baseSunIntensity * (1 - dark * 0.78);
+    // Shadow contrast softens as cloud closes over the sun.
+    this.sunLight.shadow.intensity = 1 - dark * 0.72;
     this.hemi.color.copy(this.baseHemiSky).lerp(STORM_HEMI, dark * 0.8);
     this.hemi.groundColor.copy(this.baseHemiGround).lerp(STORM_GROUND, dark * 0.8);
     this.hemi.intensity = this.baseHemiIntensity * (1 - dark * 0.22) + this.flash * 2.4;

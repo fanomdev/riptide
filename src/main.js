@@ -57,6 +57,10 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.autoClear = true;
+// Sun key-light shadows: the ship, spars and sails cast real shadows that swing with
+// the sun (the sun light lives in sky.js; its shadow box follows the ship each frame).
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color('#12334c');
@@ -552,7 +556,7 @@ diveBtn.addEventListener('click', () => toggleDive());
   }
 }
 
-const sunInput = $('sun'), seaInput = $('sea'), clarityInput = $('clarity');
+const sunInput = $('sun'), seaInput = $('sea'), clarityInput = $('clarity'), fogInput = $('fog');
 function onSun() {
   const v = parseFloat(sunInput.value);
   sky.setSunControl(v);
@@ -577,9 +581,19 @@ function onClarity() {
   ocean.uniforms.uClarity.value = v;
   $('clarity-out').textContent = `${Math.round(v * 100)}%`;
 }
+function fogLabel(v) {
+  if (v < 0.02) return 'Off';
+  return `${Math.round(v * 100)}%`;
+}
+function onFog() {
+  const v = parseFloat(fogInput.value);
+  fog.setScale(v);
+  $('fog-out').textContent = fogLabel(v);
+}
 sunInput.addEventListener('input', onSun);
 seaInput.addEventListener('input', onSea);
 clarityInput.addEventListener('input', onClarity);
+fogInput.addEventListener('input', onFog);
 
 // ---------------- Weather + sound ----------------
 const weatherBtns = new Map([...document.querySelectorAll('#weather-seg .seg-btn')].map((b) => [b.dataset.weather, b]));
@@ -659,7 +673,8 @@ function applyQualityUI() {
 }
 function applyQuality() {
   resize();
-  fog.setQuality({ steps: quality.preset.fogSteps, clearPass: quality.preset.fogClear });
+  fog.setQuality({ steps: quality.preset.fogSteps, clearPass: quality.preset.fogClear, ao: quality.preset.ao });
+  sky.setShadowQuality(quality.preset.shadow);
   spray.setQuality({ emit: quality.preset.sprayEmit, stride: quality.preset.sprayStride });
   rain.setQuality({ streaks: quality.preset.rainStreaks });
   lens.setQuality({ rayScale: quality.preset.rayScale, sheet: quality.preset.lensSheet });
@@ -678,7 +693,7 @@ for (const [mode, btn] of qualityBtns) btn.addEventListener('click', () => setQu
 quality.bind({ onChange: applyQuality, onResize: () => resize() });
 
 // ---------------- Initial state ----------------
-onSun(); onSea(); onClarity();
+onSun(); onSea(); onClarity(); onFog();
 applyWeatherUI(weather.mode);
 setSound(true, { unlock: false });
 setJoystick(0, 0, false);
@@ -731,6 +746,15 @@ const api = {
   }),
   getSun: () => sky.sunControl,
   setSun: (v) => { sunInput.value = String(v); onSun(); sky.setSunControl(v, true); },
+  setFog: (v) => { fogInput.value = String(v); onFog(); },
+  getFog: () => ({ scale: fog.scale, density: fog.density, active: fog.active, steps: fog.steps, clearPass: fog.clearPass, ao: fog.ao }),
+  getShadow: () => ({
+    enabled: renderer.shadowMap.enabled, type: renderer.shadowMap.type, cast: sky.sunLight.castShadow,
+    size: sky.sunLight.shadow.mapSize.x, intensity: sky.sunLight.shadow.intensity,
+    target: sky.sunLight.target.position.toArray().map((v) => +v.toFixed(2)),
+    light: sky.sunLight.position.toArray().map((v) => +v.toFixed(1)),
+    toneMapping: renderer.toneMapping, exposure: renderer.toneMappingExposure,
+  }),
   setSea: (v) => { seaInput.value = String(v); onSea(); },
   setJoystick: (x, y) => {
     const jx = clamp(Number(x) || 0, -1, 1), jy = clamp(Number(y) || 0, -1, 1);
@@ -777,6 +801,8 @@ function frame(now) {
   sky.setWeather(weather);
   sky.setFlash(lightning.flash, lightning.flashDir, lightning.flashColor);
   rain.update(dt, camera, weather, ripple, { x: ship.baseX, z: ship.baseZ, r: 5.6 }, lightning.flash, lightning.flashColor);
+  // Keep the sun's shadow box centred on the ship wherever she sails.
+  sky.setKeyTarget(ship.baseX, ship.heave + 2.2, ship.baseZ);
   sky.update(elapsed, camera, dt);
   ripple.update(dt);
   spray.setWind(Math.cos(BASE_WIND_ANGLE) * weather.wind, Math.sin(BASE_WIND_ANGLE) * weather.wind);

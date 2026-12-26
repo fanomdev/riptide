@@ -6,6 +6,9 @@ import { RIPPLE_SCALE } from './ripples.js';
 import { SURFACE_Y } from './underwater/light.js';
 
 const MAX_RINGS = 10;
+// Whitewater patches thrown off the bow and flanks: xy = world position, z = birth
+// time, w = strength. They spread, drift with the swell and dissolve into lace.
+const MAX_FOAM = 14;
 // Ship wake trail: the live hull pose plus up to WAKE_POINTS-1 frozen poses dropped along
 // her track, so the V wake bends round a turn and straightens out again on a new course.
 const WAKE_POINTS = 18;
@@ -86,6 +89,7 @@ export class Ocean {
       uRippleSize: { value: ripple.size },
       uRippleScale: { value: RIPPLE_SCALE },
       uRings: { value: Array.from({ length: MAX_RINGS }, () => new THREE.Vector4(0, 0, 0, 0)) },
+      uFoamP: { value: Array.from({ length: MAX_FOAM }, () => new THREE.Vector4(0, 0, 0, 0)) },
       // Ship's V wake: xy = ship position, z = wake strength (0 when not making way),
       // uWakeDir = unit forward direction of the hull in world xz.
       uWake: { value: new THREE.Vector4(0, 0, 0, 0) },
@@ -145,6 +149,8 @@ export class Ocean {
 
     this.ringCursor = 0;
     this.rings = [];
+    this.foamCursor = 0;
+    this.foamPatches = [];
   }
 
   setReflectionSize(width, height) {
@@ -208,8 +214,28 @@ export class Ocean {
     this.uniforms.uWakeDir.value.set(fx, fz);
   }
 
+  /** Register a whitewater foam patch (bow wash, hull burst). `when` is simulation time. */
+  addFoam(x, z, strength = 1, when = this.time) {
+    const slot = this.foamCursor % MAX_FOAM;
+    this.foamCursor++;
+    const target = this.foamPatches[slot];
+    if (target) target.set(x, z, when, strength);
+    else this.foamPatches[slot] = new THREE.Vector4(x, z, when, strength);
+  }
+
+  clearFoam() {
+    this.foamPatches.length = 0;
+    this.foamCursor = 0;
+    for (const f of this.uniforms.uFoamP.value) f.set(0, 0, 0, 0);
+  }
+
   updateRings() {
     const arr = this.uniforms.uRings.value;
+    const fa = this.uniforms.uFoamP.value;
+    for (let i = 0; i < MAX_FOAM; i++) {
+      const source = this.foamPatches[i];
+      if (source) fa[i].copy(source); else fa[i].set(0, 0, 0, 0);
+    }
     for (let i = 0; i < MAX_RINGS; i++) {
       const source = this.rings[i];
       if (source) arr[i].copy(source); else arr[i].set(0, 0, 0, 0);
@@ -302,6 +328,10 @@ export class Ocean {
     const un = u.uRings.value;
     for (let i = 0; i < MAX_RINGS; i++) {
       if (un[i].w > 0 && this.time - un[i].z > 3.2) un[i].w = 0;
+    }
+    const fn = u.uFoamP.value;
+    for (let i = 0; i < MAX_FOAM; i++) {
+      if (fn[i].w > 0 && this.time - fn[i].z > 4.8) fn[i].w = 0;
     }
 
     // Below the surface the planar reflection is invisible (the underside branch draws
