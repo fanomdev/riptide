@@ -18,34 +18,76 @@ const WAKE_DS = 1.8;
 // horizon at any camera height) with the rings graded from centimetres underfoot to the
 // distant swell, and the far sea melts into the horizon haze.
 const OCEAN_RADIUS = 45000;
-function buildPolarGeometry(rings = 320, sectors = 320, radius = OCEAN_RADIUS, falloff = 13.5) {
-  const positions = new Float32Array((1 + rings * sectors) * 3);
-  const indices = [];
-  const e = Math.exp(falloff) - 1;
-  let p = 3;
-  for (let i = 1; i <= rings; i++) {
-    const u = i / rings;
-    const r = radius * (Math.exp(falloff * u) - 1) / e;
-    for (let j = 0; j < sectors; j++) {
-      const a = (j / sectors) * Math.PI * 2;
+// The sea is one polar surface, but it is handed to the renderer as a set of pieces:
+//
+//   - one fan for the nearest rings (out to about 53 m), which always surrounds the camera;
+//   - two outer bands, each cut into angular wedges. Every wedge has its own tight bounding
+//     sphere, so the renderer's per-object frustum test throws away the wedges lying behind
+//     the camera or well outside the view: only the water on screen is drawn.
+//
+// All pieces sample the same vertex function of world position, so shared edges line up
+// exactly and the sea is seamless. The ring radii, sectors and wave shape are unchanged.
+const OCEAN_RINGS = 320;
+const OCEAN_SECTORS = 320;
+const OCEAN_FALLOFF = 13.5;
+const NEAR_RINGS = 160;       // rings 1..160: the inner fan
+const FAR_BAND_RINGS = 80;    // rings 161..240 and 241..320: the two culled bands
+const WEDGE_SECTORS = 20;     // 20 sectors (22.5°) per wedge, 16 wedges per band
+
+function ringRadius(i, rings, radius, falloff) {
+  return radius * (Math.exp(falloff * (i / rings)) - 1) / (Math.exp(falloff) - 1);
+}
+
+/** One piece of the sea: rings r0..r1 (r0 = 1 includes the centre fan) and sectors j0 .. j0+jCount-1. */
+function buildPolarChunk(rings, sectors, radius, falloff, r0, r1, j0, jCount) {
+  const fan = r0 === 1;
+  const firstRing = fan ? 1 : r0 - 1;          // the outer pieces hang their first quad row on the ring behind
+  const ringCount = r1 - firstRing + 1;
+  const cols = jCount + 1;                     // jCount + 1 columns so the last sector has its far edge
+  const positions = new Float32Array(((fan ? 1 : 0) + ringCount * cols) * 3);
+  let p = 0;
+  if (fan) p = 3;                              // vertex 0 is the centre
+  for (let i = firstRing; i <= r1; i++) {
+    const r = ringRadius(i, rings, radius, falloff);
+    for (let k = 0; k <= jCount; k++) {
+      const a = (((j0 + k) % sectors) / sectors) * Math.PI * 2;
       positions[p++] = Math.cos(a) * r;
       positions[p++] = 0;
       positions[p++] = Math.sin(a) * r;
     }
   }
-  const v = (i, j) => 1 + (i - 1) * sectors + (j % sectors);
-  for (let j = 0; j < sectors; j++) indices.push(0, v(1, j + 1), v(1, j));
-  for (let i = 2; i <= rings; i++) {
-    for (let j = 0; j < sectors; j++) {
-      const a = v(i - 1, j), b = v(i - 1, j + 1), c = v(i, j), d = v(i, j + 1);
+  const base = fan ? 1 : 0;
+  const v = (i, k) => base + (i - firstRing) * cols + k;
+  const indices = [];
+  if (fan) for (let k = 0; k < jCount; k++) indices.push(0, v(1, k + 1), v(1, k));
+  for (let i = Math.max(2, r0); i <= r1; i++) {
+    for (let k = 0; k < jCount; k++) {
+      const a = v(i - 1, k), b = v(i - 1, k + 1), c = v(i, k), d = v(i, k + 1);
       indices.push(a, b, c, b, d, c);
     }
   }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setIndex(indices);
-  geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e7);
+  // A tight world-space sphere around this piece drives the view culling. The fan holds the
+  // centre vertex, so its sphere encloses the camera and it is never culled.
+  geo.computeBoundingSphere();
   return geo;
+}
+
+/** Every piece of the sea: the inner fan first, then the wedges of each outer band. */
+function buildPolarChunks() {
+  const pieces = [{ r0: 1, r1: NEAR_RINGS, j0: 0, jCount: OCEAN_SECTORS }];
+  for (let r0 = NEAR_RINGS + 1; r0 <= OCEAN_RINGS; r0 += FAR_BAND_RINGS) {
+    const r1 = Math.min(OCEAN_RINGS, r0 + FAR_BAND_RINGS - 1);
+    for (let j0 = 0; j0 < OCEAN_SECTORS; j0 += WEDGE_SECTORS) {
+      pieces.push({ r0, r1, j0, jCount: WEDGE_SECTORS });
+    }
+  }
+  return pieces.map((s) => {
+    const geo = buildPolarChunk(OCEAN_RINGS, OCEAN_SECTORS, OCEAN_RADIUS, OCEAN_FALLOFF, s.r0, s.r1, s.j0, s.jCount);
+    return { geo, fan: s.r0 === 1 };
+  });
 }
 
 const BIAS = new THREE.Matrix4().set(
@@ -119,11 +161,18 @@ export class Ocean {
       depthTest: true,
       blending: THREE.NormalBlending,
     });
-    this.mesh = new THREE.Mesh(buildPolarGeometry(), this.material);
-    this.mesh.frustumCulled = false;
-    this.mesh.renderOrder = 20; // draw after seafloor, objects and particles
-    this.mesh.name = 'ocean';
-    scene.add(this.mesh);
+    // The sea disc in view-cullable pieces; they all follow the camera together.
+    // `mesh` keeps the historical single-mesh handle and is the outermost piece, so its
+    // geometry still carries the full 45 km rim (and its position tracks the camera).
+    this.meshes = buildPolarChunks().map(({ geo, fan }) => {
+      const m = new THREE.Mesh(geo, this.material);
+      m.frustumCulled = !fan;                   // the inner fan surrounds the camera: always in view
+      m.renderOrder = 20;                       // draw after seafloor, objects and particles
+      m.name = fan ? 'ocean' : 'ocean-wedge';
+      scene.add(m);
+      return m;
+    });
+    this.mesh = this.meshes[this.meshes.length - 1];
 
     // ---- Planar reflection resources ----
     this.reflectTarget = new THREE.WebGLRenderTarget(768, 432, {
@@ -321,7 +370,7 @@ export class Ocean {
     // The ripple window and the polar mesh both travel with the ship/camera, so the
     // sea keeps its detail anywhere on the open map.
     u.uRippleCenter.value.set(this.ripple.centerX, this.ripple.centerZ);
-    this.mesh.position.set(camera.position.x, 0, camera.position.z);
+    for (const m of this.meshes) m.position.set(camera.position.x, 0, camera.position.z);
     this.updateRings();
 
     // Hide foam rings whose lifetime is over before reflecting/rendering.
@@ -336,6 +385,6 @@ export class Ocean {
 
     // Below the surface the planar reflection is invisible (the underside branch draws
     // the sky through Snell's window instead), so skip that extra scene pass.
-    if (u.uUnder.value < 0.5) this.renderReflection(camera, [this.mesh, ...hiddenForReflection]);
+    if (u.uUnder.value < 0.5) this.renderReflection(camera, [...this.meshes, ...hiddenForReflection]);
   }
 }

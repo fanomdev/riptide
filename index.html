@@ -39,6 +39,27 @@
       </div>
     </header>
 
+    <section class="helm" id="helm" aria-label="Helm instruments">
+      <svg class="helm-dial" viewBox="-24 -24 48 48" aria-hidden="true">
+        <circle class="hd-ring" r="20" />
+        <g class="hd-tick" transform="rotate(90)"><line x1="0" y1="-20" x2="0" y2="-16.5" /></g>
+        <g class="hd-tick" transform="rotate(180)"><line x1="0" y1="-20" x2="0" y2="-16.5" /></g>
+        <g class="hd-tick" transform="rotate(270)"><line x1="0" y1="-20" x2="0" y2="-16.5" /></g>
+        <g class="hd-north"><line x1="0" y1="-20" x2="0" y2="-15" /></g>
+        <g class="hd-wind" id="helm-wind" transform="rotate(0)">
+          <line x1="0" y1="15" x2="0" y2="-10" />
+          <path d="M0 -16 L4.2 -8.5 L0 -10.4 L-4.2 -8.5 Z" />
+        </g>
+        <g class="hd-ship" id="helm-ship" transform="rotate(0)">
+          <path d="M0 -7.5 L4.6 6 L0 3.6 L-4.6 6 Z" />
+        </g>
+      </svg>
+      <div class="helm-read">
+        <div class="helm-speed"><b id="helm-kn">0.0</b><span>kn</span></div>
+        <div class="helm-sub"><span id="helm-hdg">N 000°</span><span class="helm-dot" aria-hidden="true">·</span><span id="helm-wind-txt">Canvas slack</span></div>
+      </div>
+    </section>
+
     <div class="hint" id="hint">
       <span class="desktop-hint"><b>W A S D</b> sail · <b>Drag</b> look / orbit · <b>Scroll</b> zoom · <b>Shift + drag</b> stir · <b>T</b> weather · <b>F</b> dive</span>
       <span class="touch-hint"><b>Joystick</b> sail · <b>Drag</b> look / orbit · <b>Pinch</b> zoom · <b>Dive</b> dives</span>

@@ -239,6 +239,245 @@ const GLASS_FRAG = /* glsl */ `
     gl_FragColor.rgb = filmGrade(gl_FragColor.rgb, vUv);
   }`;
 
+// ---- Rain on the lens: beads and running drops that slide off the glass ----
+// A full-screen composite that refracts the frame behind every drop (a bead is a tiny
+// lens: the picture bends toward its centre, the rim catches the light on the side away
+// from the sky's reflection and darkens on the other). Beads sit in a jittered grid and
+// come and go with the rain amount; the big ones creep down the pane over their life and
+// fade. Runners slide slowly down the glass in a few columns, stick-slip, and wipe the
+// beads off the corridor above their heads so the glass clears behind them; each runner
+// thins out as it reaches the bottom edge and slides off the screen. The picture between
+// drops stays untouched. RAIN_RAW draws over an already graded frame (the fog pass output
+// copied from the canvas) and skips tone mapping; otherwise the scene target is linear.
+const RAIN_BODY = /* glsl */ `
+  precision highp float;
+  uniform sampler2D uScene;
+  uniform float uTime;
+  uniform float uAspect;
+  uniform float uRain;
+  varying vec2 vUv;
+
+  #ifndef RAIN_RAW
+  ${FILMIC_GRADE}
+  #endif
+
+  float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  // Light reflected in a drop comes from the sky above it; in y-up screen space that is
+  // down-and-left of a drop's rim, so the bright spark sits on the lower-left edge.
+  const vec2 HI_DIR = vec2(-0.42, -0.78);
+
+  // ---- Column layout shared by the runners and the swept glass ----
+  const float COL_W = 0.135;            // screen heights per runner column
+  const float RUN_L = 1.0 / COL_W + 2.0;
+
+  // A runner's course across the glass (sideways wobble, in column units).
+  float runWob(float y, float ph) {
+    return 0.12 * sin(y * 1.35 + ph) + 0.05 * sin(y * 3.1 + ph * 2.3);
+  }
+  // Is there a runner in this column at this rain amount?
+  bool runnerOn(float col, float amount) {
+    return hash12(vec2(col, 23.09)) <= amount * 0.92 + 0.05;
+  }
+  // Where the runner's head is (downward, in column units; negative = above the screen).
+  // Stick-slip: it hangs, gathers water, then slips a little further down.
+  float runnerHead(float col, float t, float amount, out float rH, out float ph) {
+    float r1 = hash12(vec2(col, 3.17));
+    float r2 = hash12(vec2(col, 9.41));
+    float r3 = hash12(vec2(col, 15.73));
+    float v = mix(0.40, 0.78, r1) * (0.70 + 0.45 * amount);
+    // Stick-slip: the head stalls for a beat, gathers water, then slips on down the pane.
+    float travel = r2 * RUN_L + t * v + 0.40 * sin(t * (0.30 + 0.25 * r3) + r2 * 37.0);
+    rH = 0.20 + 0.11 * r3;
+    ph = r1 * 6.2831;
+    return mod(travel, RUN_L) - 0.9;
+  }
+
+  // A dome-shaped drop radius r (in the same units as d). Adds its refraction gradient
+  // (screen-height units), thickness, and rim highlight/shade vectors.
+  void dome(vec2 d, float r, float k, inout vec2 g, inout float h, inout vec2 rim) {
+    float q2 = dot(d, d) / (r * r);
+    if (q2 >= 1.0) return;
+    float dome = sqrt(1.0 - q2);
+    // Gradient of a paraboloid dome, softened to zero at the rim like a real meniscus.
+    g += -2.0 * d / (r * r) * dome * k;
+    h += dome;
+    float t = 1.0 - q2;
+    rim += d / max(r, 1e-4) * t;      // strongest on the shoulder of the drop
+  }
+
+  // How much of a bead at p-space point cp the runners have already wiped away (0 = the
+  // glass still holds it, 1 = clean). Above each runner's head a corridor about a column
+  // wide is swept clear, fading out a few columns up so the top of the glass refills
+  // before the runner restarts there.
+  float swept(vec2 cp, float t, float amount) {
+    float ycol = (0.5 - cp.y) / COL_W;
+    float xcol = cp.x / COL_W;
+    float cx = floor(xcol);
+    float wipe = 0.0;
+    for (int i = -1; i <= 1; i++) {
+      float col = cx + float(i);
+      if (!runnerOn(col, amount)) continue;
+      float rH, ph;
+      float yH = runnerHead(col, t, amount, rH, ph);
+      float dy = yH - ycol;
+      if (dy < -0.2 || dy > 5.8) continue;
+      float across = abs(xcol - (col + 0.5 + runWob(ycol, ph)));
+      float lane = 1.0 - smoothstep(0.24, 0.47, across);
+      float wake = smoothstep(-0.2, 0.35, dy) * (1.0 - smoothstep(4.0, 5.6, dy));
+      wipe = max(wipe, lane * wake);
+    }
+    return wipe;
+  }
+
+  // Beads: a jittered grid of drops that grow and shrink with the rain amount. Small
+  // beads sit on the glass; the big ones creep slowly down the pane over their own cycle
+  // and fade away at the end of it.
+  void beads(vec2 p, float scale, float t, float amount, inout vec2 g, inout float h, inout vec2 rim) {
+    vec2 q = p * scale;
+    vec2 cell = floor(q);
+    for (int j = -1; j <= 1; j++) {
+      for (int i = -1; i <= 1; i++) {
+        vec2 c = cell + vec2(float(i), float(j));
+        float r1 = hash12(c + 0.37);
+        float r2 = hash12(c + vec2(11.3, 7.7));
+        float r3 = hash12(c + vec2(3.1, 19.4));
+        float r4 = hash12(c + vec2(27.9, 1.3));
+        // Each bead lives on its own slow cycle, so the screen keeps changing without rain flicker.
+        float life = 0.5 + 0.5 * sin(t * (0.35 + r4 * 0.55) + r2 * 6.2831);
+        if (r4 > amount * (0.35 + 0.95 * life) + 0.04) continue;
+        float size = r1 * r1;
+        // Radius and positions are in cell units (q-space).
+        float r = (0.07 + 0.22 * size) * (0.75 + 0.35 * life);
+        float slide = 0.0;
+        if (size > 0.34) {
+          // Sliding beads: born small, gather weight, slip down a little, fade at the end.
+          float cyc = fract(t * (0.030 + 0.035 * r2) + r3 + size * 0.7);
+          slide = smoothstep(0.10, 0.95, cyc) * (0.5 + 0.9 * size) * 1.30;
+          r *= smoothstep(0.0, 0.16, cyc) * (1.0 - smoothstep(0.78, 1.0, cyc));
+        }
+        if (r < 0.012) continue;
+        vec2 centre = c + 0.5 + (vec2(r2, r3) - 0.5) * max(0.0, 1.0 - 2.0 * r);
+        centre.y -= slide;
+        // The runners' corridor is clean: beads are wiped off one by one (each bead has
+        // its own threshold on the wipe amount) instead of popping in a block.
+        if (hash12(c + vec2(41.7, 13.9)) < swept(centre / scale, t, amount)) continue;
+        vec2 d = q - centre;
+        dome(d, r, scale, g, h, rim);
+      }
+    }
+  }
+
+  // Running drops: one runner per column, sliding slowly down the glass. Each has a
+  // round head and a wet thread tapering above it; the head thins out as it reaches the
+  // bottom of the screen and drops out of sight.
+  void runners(vec2 p, float t, float amount, inout vec2 g, inout float h, inout vec2 rim) {
+    float ycol = (0.5 - p.y) / COL_W;
+    float xcol = p.x / COL_W;
+    float cx = floor(xcol);
+    float fx = xcol - cx - 0.5;            // -0.5..0.5 across this column
+    for (int i = -1; i <= 1; i++) {
+      float col = cx + float(i);
+      if (!runnerOn(col, amount)) continue;
+      float rH, ph;
+      float yH = runnerHead(col, t, amount, rH, ph);
+
+      // How far the head is above the bottom edge of the screen (negative = below it).
+      float above = 1.0 - yH * COL_W;
+      float fade = smoothstep(-0.012, 0.034, above);
+      if (fade > 0.002) {
+        // Head: a teardrop sitting on the wavy course, stretched along its slide.
+        vec2 dH = vec2(fx - runWob(yH, ph), (ycol - yH) * 0.78);
+        dome(dH, rH * (0.82 + 0.18 * fade), 1.0 / COL_W, g, h, rim);
+      }
+
+      // Wet wake above the head: a cylindrical trail of water that tapers away up the glass.
+      float dy = yH - ycol;                // > 0 above the head
+      float trailLen = 2.2;
+      if (dy > 0.0 && dy < trailLen) {
+        float k = dy / trailLen;
+        float rT = rH * mix(0.56, 0.10, k);
+        float dT = fx - runWob(ycol, ph);
+        float q2 = dT * dT / (rT * rT);
+        if (q2 < 1.0) {
+          float cuff = sqrt(1.0 - q2);
+          float w = (1.0 - 0.70 * k) * fade;
+          // Mostly sideways bending (a cylinder on the glass).
+          g.x += -2.0 * dT / (rT * rT) * cuff * (1.5 / COL_W) * w;
+          h += cuff * 0.42 * w;
+          rim += vec2(dT / max(rT, 1e-4) * cuff * 1.2, 0.0) * w;
+        }
+      }
+    }
+  }
+
+  void main() {
+    vec2 uv = vUv;
+    vec2 p = (uv - 0.5) * vec2(uAspect, 1.0);
+    float t = uTime;
+    float amount = clamp(uRain, 0.0, 1.0);
+    vec2 g = vec2(0.0);
+    vec2 rim = vec2(0.0);
+    float h = 0.0;
+    if (amount > 0.004) {
+      beads(p, 18.0, t, amount, g, h, rim);
+      beads(p, 38.0, t * 1.31 + 4.7, amount * 0.8, g, h, rim);
+      runners(p, t, amount, g, h, rim);
+    }
+
+    float thick = clamp(h, 0.0, 1.0);
+    vec3 col;
+    if (thick < 0.004) {
+      col = texture2D(uScene, uv).rgb;
+    } else {
+      // Refraction: the picture bends toward the thick part of each drop. Strong drops
+      // also soften what is behind them and split colour a little at their shoulders.
+      vec2 px = vec2(1.0 / max(uAspect, 0.2), 1.0) * 0.0016;
+      vec2 off = g * 0.00075;
+      col = texture2D(uScene, uv + off).rgb;
+      if (thick > 0.35) {
+        float big = smoothstep(0.35, 0.9, thick);
+        vec3 soft = 0.4 * col + 0.3 * texture2D(uScene, uv + off + px).rgb + 0.3 * texture2D(uScene, uv + off - px * 1.3).rgb;
+        col = mix(col, soft, big * 0.65);
+        vec2 sp = off * 0.16 + px * 0.08;
+        float cr = texture2D(uScene, uv + off + sp).r;
+        float cb = texture2D(uScene, uv + off - sp).b;
+        col = mix(col, vec3(cr, col.g, cb), clamp(thick * 0.40, 0.0, 0.45));
+      }
+
+      // Beads are a touch darker inside (they trap a little of the view behind them).
+      col *= 1.0 - 0.12 * thick;
+
+      // Rim: bright spark on the side away from the reflected sky, a soft dark edge on
+      // the opposite shoulder. Big drops also pick up one small specular glint.
+      float rlen = length(rim);
+      if (rlen > 1e-4) {
+        vec2 rn = rim / rlen;
+        float hi = clamp(dot(rn, HI_DIR), 0.0, 1.0);
+        float lo = clamp(dot(rn, -HI_DIR), 0.0, 1.0);
+        float rk = clamp(rlen * 0.50, 0.0, 1.0) * smoothstep(0.0, 0.10, thick);
+        vec3 sky = mix(vec3(0.80, 0.86, 0.92), vec3(1.0), clamp(thick, 0.0, 1.0));
+        col += sky * pow(hi, 2.2) * rk * 0.34;
+        col *= 1.0 - pow(lo, 2.0) * rk * 0.22;
+        col += vec3(1.0, 0.99, 0.97) * pow(hi, 16.0) * clamp(rk * 1.8 - 0.3, 0.0, 1.0) * 0.50;
+      }
+      // Drops scatter a little of the grey sky light into their body.
+      col += vec3(0.55, 0.62, 0.68) * thick * 0.04;
+    }
+
+    gl_FragColor = vec4(max(col, 0.0), 1.0);
+    #ifndef RAIN_RAW
+    #include <tonemapping_fragment>
+    #include <colorspace_fragment>
+    gl_FragColor.rgb = filmGrade(gl_FragColor.rgb, vUv);
+    #endif
+  }
+`;
+
 export function createCameraLens({ scene, camera, underwater, audio = null, sky = null, ocean = null, light: sharedLight = null }) {
   // ---- shared drivers for the overlay quad ----
   const uniforms = {
@@ -302,6 +541,45 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
   sceneRT.texture.generateMipmaps = false;
   glassU.uScene.value = sceneRT.texture;
   let rtW = 0, rtH = 0;
+
+  // ---- Rain on the lens: same idea as the sheet, driven by the weather's rain amount.
+  // The linear composite reads the scene target; the raw one reads the already graded
+  // sea-fog output copied straight from the canvas. ----
+  const rainU = {
+    uScene: { value: sceneRT.texture },
+    uTime: uniforms.uTime,
+    uAspect: uniforms.uAspect,
+    uRain: { value: 0 },
+  };
+  const rainMat = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: rainU,
+    vertexShader: QUAD_VERT,
+    fragmentShader: RAIN_BODY,
+  });
+  const rainMesh = new THREE.Mesh(quad, rainMat);
+  rainMesh.frustumCulled = false;
+  const rainScene = new THREE.Scene();
+  rainScene.add(rainMesh);
+
+  const rainTopU = { ...rainU, uScene: { value: null } };
+  const rainTopMat = new THREE.ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: rainTopU,
+    defines: { RAIN_RAW: 1 },
+    vertexShader: QUAD_VERT,
+    fragmentShader: RAIN_BODY,
+  });
+  const rainTopMesh = new THREE.Mesh(quad, rainTopMat);
+  rainTopMesh.frustumCulled = false;
+  const rainTopScene = new THREE.Scene();
+  rainTopScene.add(rainTopMesh);
+  let rain = 0;               // 0..1 rain amount pushed from the weather
+  let rainVis = false;        // drops on the lens this frame (above water, raining, no sheet)
+  let rainCopy = null;        // canvas copy for compositing over the fog pass
+  let rainCopyW = 0, rainCopyH = 0;
 
   // ---- Underwater light: a half-res 26-step march along each view ray, added over the
   // dive view. The same light model keys the fish and the seabed (see underwater/light.js).
@@ -442,7 +720,45 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
 
     rayMesh.visible = under > 0.003 && shaft > 0.004;
     mesh.visible = splash > 0.003;
-    return mesh.visible || rayMesh.visible;
+
+    // ---- Rain on the lens: beads and runners when it rains above water, once the
+    // surface sheet has gone (the sheet owns the glass while it drains). ----
+    rainU.uRain.value = rain;
+    rainVis = rain > 0.02 && sheetEnabled && sheet <= 0.002 && underwater.immersion < 0.02;
+    return mesh.visible || rayMesh.visible || rainVis;
+  }
+
+  /** Rain amount on the lens (0..1), from the weather. */
+  function setRain(k) {
+    rain = clamp(Number.isFinite(k) ? k : 0, 0, 1);
+  }
+
+  /**
+   * Composite the rain drops over a frame that was already drawn to the canvas (the sea-fog
+   * pass). Copies the canvas into a texture, then draws the raw rain composite over it.
+   */
+  function renderOnTop(renderer) {
+    if (!rainVis) return false;
+    renderer.getDrawingBufferSize(_size);
+    const w = Math.max(2, _size.x | 0), h = Math.max(2, _size.y | 0);
+    if (!rainCopy || w !== rainCopyW || h !== rainCopyH) {
+      if (rainCopy) rainCopy.dispose();
+      rainCopy = new THREE.FramebufferTexture(w, h);
+      rainCopy.minFilter = THREE.LinearFilter;
+      rainCopy.magFilter = THREE.LinearFilter;
+      rainCopy.generateMipmaps = false;
+      rainTopU.uScene.value = rainCopy;
+      rainCopyW = w; rainCopyH = h;
+    }
+    const prevTarget = renderer.getRenderTarget();
+    renderer.setRenderTarget(null);
+    renderer.copyFramebufferToTexture(rainCopy);
+    const auto = renderer.autoClear;
+    renderer.autoClear = false;
+    renderer.render(rainTopScene, orthoCam);
+    renderer.autoClear = auto;
+    renderer.setRenderTarget(prevTarget);
+    return true;
   }
 
   /**
@@ -486,7 +802,7 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
     // The sheet still runs its life (mist, drain state) on every tier; the lighter tiers
     // simply skip drawing the half-res composite through the moving water film.
     const compositing = sheet > 0.002 && sheetEnabled;
-    if (!compositing) {
+    if (!compositing && !rainVis) {
       renderer.setRenderTarget(null);
       renderer.setClearColor(0x000000, 1);
       renderer.clear();
@@ -505,7 +821,8 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
       renderer.setRenderTarget(null);
       renderer.setClearColor(0x000000, 1);
       renderer.clear();
-      renderer.render(glassScene, orthoCam);
+      // The draining sheet takes precedence; otherwise the rain drops bend the picture.
+      renderer.render(compositing ? glassScene : rainScene, orthoCam);
     }
 
     if (mesh.visible || rayMesh.visible) {
@@ -526,22 +843,28 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
     light,
     uniforms,
     glass: glassU,
+    rainMaterial: rainMat,
+    rainTopMaterial: rainTopMat,
     renderTarget: sceneRT,
     rayTarget: rayRT,
     trigger,
     update,
     renderFrame,
+    renderOnTop,
+    setRain,
     get under() { return underwater.immersion; },
     get shaft() { return shaft; },
     get rays() { return rayMesh.visible; },
     get sheet() { return sheet; },
     get sheetEnabled() { return sheetEnabled; },
+    get rain() { return rain; },
+    get rainVisible() { return rainVis; },
     get rayScale() { return rayScale; },
     get drain() { return drain; },
     get film() { return 0; },        // no drying film any more: the sheet's end is clean
     get splash() { return splash; },
     get triggers() { return triggers; },
-    get active() { return mesh.visible || rayMesh.visible; },
+    get active() { return mesh.visible || rayMesh.visible || rainVis; },
     get compositing() { return sheet > 0.002 && sheetEnabled; },
     /** Graphics tier: shaft march resolution factor and whether the surfacing sheet draws. */
     setQuality({ rayScale: rs = rayScale, sheet: sh = sheetEnabled } = {}) {

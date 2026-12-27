@@ -10,6 +10,7 @@
  */
 import * as THREE from 'three';
 import { view } from './viewCull.js';
+import { ISLAND_PARS, ISLAND_COLOR, ISLAND_ROUGH, ISLAND_EMISSIVE, ISLAND_NORMAL } from './shaders/island.js';
 
 const DATA_URL = `${import.meta.env.BASE_URL}models/island-seeds.json`;
 
@@ -225,7 +226,32 @@ export async function createIslands(scene) {
   group.name = 'islands';
 
   const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.94, metalness: 0.0 });
+  // Procedural surface on the shared island material: cracks, strata, sand ripples, wet
+  // swash with foam, caustics on the shallows and a sky sheen on the wet film (see
+  // shaders/island.js). The uniforms are ticked every frame by tickIslands().
+  const uniforms = {
+    uIslTime: { value: 0 },
+    uIslGain: { value: 0.82 },
+    uIslRain: { value: 0 },
+    uIslCaustic: { value: 1 },
+    uIslCausticCol: { value: new THREE.Color('#fff1d6') },
+    uIslSky: { value: new THREE.Color('#b6dbef') },
+  };
+  mat.onBeforeCompile = (shader) => {
+    Object.assign(shader.uniforms, uniforms);
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\nvWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;');
+    shader.fragmentShader = shader.fragmentShader
+      .replace('#include <common>', '#include <common>\n' + ISLAND_PARS)
+      .replace('#include <color_fragment>', '#include <color_fragment>\n' + ISLAND_COLOR)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n' + ISLAND_ROUGH)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\n' + ISLAND_EMISSIVE)
+      .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n' + ISLAND_NORMAL);
+  };
+  mat.customProgramCacheKey = () => 'island-real';
   info.material = mat;
+  info.uniforms = uniforms;
 
   for (let i = 0; i < spots.length; i++) {
     const spot = spots[i];
@@ -257,6 +283,28 @@ export async function createIslands(scene) {
     view.add({ name: isl.mesh.name, kind: 'island', sphere, apply: (on) => { isl.mesh.visible = on; } });
   }
   return info;
+}
+
+const _causticCol = new THREE.Color();
+const _causticWhite = new THREE.Color(1, 1, 1);
+const _causticFallback = new THREE.Color(1, 0.95, 0.84);
+
+/**
+ * Drive the island surface shader each frame: clock, sea state (how high the swash runs
+ * up), rain (soaks the surface), and the sun / sky (caustic strength and colour, the
+ * Fresnel sheen on the wet band).
+ */
+export function tickIslands(info, time, gain, sunDir, sunColor, dark, horizon, rain, flash = 0) {
+  const u = info && info.uniforms;
+  if (!u) return;
+  u.uIslTime.value = time;
+  u.uIslGain.value = gain;
+  u.uIslRain.value = clamp(rain || 0, 0, 1);
+  const sunUp = clamp(((sunDir ? sunDir.y : 0.3) - 0.02) / 0.5, 0, 1);
+  u.uIslCaustic.value = sunUp * (1 - clamp(dark || 0, 0, 1) * 0.85) + clamp(flash || 0, 0, 1) * 0.6;
+  _causticCol.copy(sunColor || _causticFallback).lerp(_causticWhite, 0.35);
+  u.uIslCausticCol.value.copy(_causticCol).multiplyScalar(0.9 + clamp(flash || 0, 0, 1) * 1.2);
+  u.uIslSky.value.copy(horizon || _causticFallback);
 }
 
 /** Height of the tallest island at world (x,z), or 0 when open water. */

@@ -68,6 +68,8 @@ export const PRESETS = {
 // Frame-time thresholds (seconds per frame, averaged over a window of frames).
 const WINDOW = 45;          // frames per measurement window
 const WARMUP = 15;          // first frames of a window ignored (shader compile, uploads)
+const WINDOW_TIME = 0.75;   // seconds: closes the window early on slow machines (45 frames at 60 fps)
+const WARMUP_TIME = 0.25;   // seconds: warm-up ends after this long on slow machines (15 frames at 60 fps)
 const SLOW_TIER = 0.034;    // below ~29 fps: step the Auto tier down
 const FAST_TIER = 0.0115;   // above ~87 fps: Auto may step up toward its starting tier
 const SLOW_SCALE = 0.027;   // below ~37 fps: lower the render scale
@@ -203,12 +205,19 @@ export function createQuality() {
      * on adaptive tiers and lets Auto step tiers from sustained slow / fast frames.
      */
     tick(frameDt) {
-      if (!(frameDt > 0) || frameDt > 0.5) return;   // ignore hitches and tab restores
+      if (!(frameDt > 0) || frameDt > 1.5) return;   // ignore tab restores and long stalls
       const p = PRESETS[state.tier];
       if (!p.adaptive && state.mode !== 'auto') return;
-      acc += frameDt; n++;
-      if (n < WARMUP) return;
-      if (n < WINDOW) return;
+      // A slow machine can take well over half a second per frame. Those frames must
+      // still count, or Auto would never step down from the tier that is too heavy for
+      // it. The sample is capped so one huge hitch cannot dominate the window, and the
+      // window also closes on elapsed time (WINDOW_MS) so a slow machine measures a whole
+      // window in about a second instead of waiting for 45 glacial frames. At 60 fps the
+      // two rules coincide and the measurement is the same 45-frame average as before.
+      const sample = Math.min(frameDt, 0.5);
+      acc += sample; n++;
+      if (n < WARMUP && acc < WARMUP_TIME) return;
+      if (n < WINDOW && acc < WINDOW_TIME) return;
       const avg = acc / n;
       acc = 0; n = 0;
       state.frameMs = avg * 1000;

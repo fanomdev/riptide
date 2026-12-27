@@ -76,6 +76,30 @@ button { -webkit-tap-highlight-color: transparent; }
 .live i { width: 5px; height: 5px; border-radius: 50%; background: var(--aqua); box-shadow: 0 0 0 3px rgba(135, 233, 226, 0.15); animation: pulse 2.4s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: 0.4; box-shadow: 0 0 0 6px rgba(135, 233, 226, 0.03); } }
 
+/* ---------- Helm instruments ---------- */
+.helm {
+  position: absolute; z-index: 12; top: 90px; left: 28px;
+  display: flex; align-items: center; gap: 11px; padding: 8px 16px 8px 9px; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--glass);
+  backdrop-filter: blur(20px) saturate(1.22); -webkit-backdrop-filter: blur(20px) saturate(1.22);
+  box-shadow: var(--shadow); pointer-events: none;
+}
+.helm-dial { width: 46px; height: 46px; flex: none; }
+.hd-ring { fill: rgba(3, 14, 24, 0.42); stroke: rgba(190, 230, 240, 0.26); stroke-width: 1.2; }
+.hd-tick line { stroke: rgba(190, 230, 240, 0.42); stroke-width: 1.6; stroke-linecap: round; }
+.hd-north line { stroke: var(--gold); stroke-width: 2; stroke-linecap: round; }
+.hd-wind line { stroke: var(--aqua); stroke-width: 1.9; stroke-linecap: round; }
+.hd-wind path { fill: var(--aqua); }
+.hd-ship path { fill: #f2fbfb; stroke: rgba(4, 19, 31, 0.55); stroke-width: 0.9; stroke-linejoin: round; }
+.helm-read { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.helm-speed { display: flex; align-items: baseline; gap: 5px; line-height: 1; }
+.helm-speed b { font-family: var(--mono); font-size: 18px; font-weight: 600; color: var(--aqua); letter-spacing: 0.01em; font-variant-numeric: tabular-nums; }
+.helm-speed span { font-family: var(--mono); font-size: 8.5px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--faint); }
+.helm-sub { display: flex; align-items: baseline; gap: 6px; font-family: var(--mono); font-size: 8.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); white-space: nowrap; }
+.helm-dot { color: var(--faint); }
+#helm-wind-txt { transition: color 0.3s ease; }
+#helm-wind-txt[data-state="slack"] { color: var(--gold); }
+
 .conditions { top: 22px; right: 24px; width: 252px; padding: 16px 18px 15px; }
 .conditions label { display: block; margin-top: 13px; }
 .conditions label:first-of-type { margin-top: 0; }
@@ -204,11 +228,11 @@ kbd { font-family: var(--mono); font-size: 8.5px; padding: 2px 5px; border-radiu
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
 #toast strong { color: var(--aqua); font-weight: 600; }
 
-.hide-ui .brand, .hide-ui .hint, .hide-ui .panel, .hide-ui .dock, .hide-ui .ui-toggle kbd { opacity: 0; pointer-events: none; }
-.brand, .hint, .panel, .dock { transition: opacity 0.35s ease; }
+.hide-ui .brand, .hide-ui .hint, .hide-ui .panel, .hide-ui .dock, .hide-ui .helm, .hide-ui .ui-toggle kbd { opacity: 0; pointer-events: none; }
+.brand, .hint, .panel, .dock, .helm { transition: opacity 0.35s ease; }
 /* Hiding the interface clears the HUD away, but the sailing joystick stays on screen and
    live on touch screens so the ship can still be driven with nothing else showing. */
-body.ui-hidden .brand, body.ui-hidden .hint, body.ui-hidden .panel, body.ui-hidden .dock { opacity: 0; pointer-events: none; }
+body.ui-hidden .brand, body.ui-hidden .hint, body.ui-hidden .panel, body.ui-hidden .dock, body.ui-hidden .helm { opacity: 0; pointer-events: none; }
 body.ui-hidden .brand *, body.ui-hidden .dock * { pointer-events: none; }
 body.ui-hidden .ui-toggle { color: var(--aqua); }
 
@@ -241,6 +265,7 @@ body.ui-hidden .ui-toggle { color: var(--aqua); }
 @media (max-width: 980px) {
   .ui-toggle { bottom: auto; top: 92px; left: 20px; }
   .fs-toggle { left: 124px; }
+  .helm { top: 122px; left: 20px; }
   #toast { bottom: 84px; }
 }
 @media (max-width: 720px) {
@@ -264,6 +289,11 @@ body.ui-hidden .ui-toggle { color: var(--aqua); }
   .sound-btn { margin-top: 6px; padding: 4px 6px; font-size: 7.5px; border-radius: 7px; }
   .ui-toggle { top: 76px; left: 14px; font-size: 8px; padding: 5px 9px; }
   .fs-toggle { left: 102px; }
+  .helm { top: 104px; left: 14px; gap: 8px; padding: 6px 12px 6px 7px; }
+  .helm-dial { width: 38px; height: 38px; }
+  .helm-speed b { font-size: 15px; }
+  .helm-speed span { font-size: 7.5px; }
+  .helm-sub { font-size: 7.5px; gap: 4px; letter-spacing: 0.05em; }
   .dock { width: calc(100% - 16px); bottom: 8px; gap: 6px; }
   .btn { padding: 7px 13px; font-size: 10.5px; }
   .joystick { left: 14px; bottom: 74px; }
@@ -274,6 +304,9 @@ body.ui-hidden .ui-toggle { color: var(--aqua); }
   .joystick { bottom: 64px; }
   .joy-base { width: 96px; height: 96px; }
   #toast { bottom: 172px; }
+  /* A short landscape phone cannot fit the whole panel beside the sea: let it scroll
+     inside itself instead of running off the bottom of the screen. */
+  .conditions { max-height: calc(100% - 24px); overflow-y: auto; overscroll-behavior: contain; }
 }
 @media (prefers-reduced-motion: reduce) {
   .live i, .loader-bar i { animation: none; }

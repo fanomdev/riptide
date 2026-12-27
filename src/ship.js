@@ -908,6 +908,30 @@ export class Ship {
 
     group.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
 
+    // Draw-call budget: the hull, spars, yards, sails and lanterns carry the ship's shadow
+    // and her mirror image on the water. The dozens of fittings smaller than half a metre
+    // (belaying pins, blocks, ratlines' cleats, gunport lids, figure hands) cannot be read
+    // in either pass at this scale, yet each one costs a full draw call there, so they are
+    // left out of the shadow map and the reflection; they still draw in the main view.
+    // Emissive parts (the lantern glass) keep their reflection: that warm glow on the
+    // water is a look, not noise.
+    const noReflect = [];
+    group.traverse((o) => {
+      if (!o.isMesh) return;
+      const geo = o.geometry;
+      if (!geo.boundingSphere) geo.computeBoundingSphere();
+      const rad = geo.boundingSphere ? geo.boundingSphere.radius : 0;
+      if (rad >= 0.5) return;
+      o.castShadow = false;
+      const mat = o.material;
+      // (emissiveIntensity defaults to 1 on every standard material, so the emissive
+      // colour itself is what tells a lantern from an ordinary fitting.)
+      const glows = (m) => !!(m && m.emissive && m.emissiveIntensity > 0.2 && (m.emissive.r + m.emissive.g + m.emissive.b) > 0.05);
+      const emits = Array.isArray(mat) ? mat.some(glows) : glows(mat);
+      if (!emits) { o.userData.noReflect = true; noReflect.push(o); }
+    });
+    this.noReflect = noReflect;
+
     // Put every cloth vertex and yard in its lowered starting pose.
     this._updateSails(0, 0.35, false);
   }

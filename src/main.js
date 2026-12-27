@@ -8,7 +8,7 @@ import { createSeabed } from './seabed.js';
 import { createKelp } from './vegetation/kelp.js';
 import { createReef } from './reef.js';
 import { createFish } from './fish.js';
-import { createIslands, keepShipOffshore, landHeightAt } from './islands.js';
+import { createIslands, keepShipOffshore, landHeightAt, tickIslands } from './islands.js';
 import { createDive } from './dive.js';
 import { createUnderwater } from './underwater.js';
 import { createLightUniforms } from './underwater/light.js';
@@ -88,6 +88,10 @@ const weather = new Weather('clear');
 const audio = new WeatherAudio();
 const lightning = new Lightning(scene, audio);
 const rain = new Rain(scene);
+// Parts that never belong in the water's mirror pass: rain streaks and the lightning bolt
+// span the sky, and the ship's sub-half-metre fittings are too small to read in a
+// 768-wide reflection (see ship.js), so each reflection pass skips their draw calls.
+const reflectHidden = [rain.lines, lightning.mesh, ...ship.noReflect];
 const dive = createDive({ camera });
 const underwater = createUnderwater({ scene, camera, ocean, sky, rain, spray });
 // Screen-space water lens: sun shafts through the water while under, and a sheet of water
@@ -595,6 +599,49 @@ seaInput.addEventListener('input', onSea);
 clarityInput.addEventListener('input', onClarity);
 fogInput.addEventListener('input', onFog);
 
+// ---------------- Helm instruments: heading, speed and the wind over the sails ----------------
+// The dial is north-up: the ship's mark turns with her heading and the arrow sits on the
+// bearing the wind is blowing toward. Square sails only drive her when that arrow lies
+// astern of the heading, so the caption spells out what the canvas is doing right now.
+const helmShip = $('helm-ship'), helmWind = $('helm-wind');
+const helmKn = $('helm-kn'), helmHdg = $('helm-hdg'), helmWindTxt = $('helm-wind-txt');
+const HELM_CARDINALS = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const WIND_BEARING = ((Math.atan2(Math.cos(BASE_WIND_ANGLE), -Math.sin(BASE_WIND_ANGLE)) * 180 / Math.PI) % 360 + 360) % 360;
+const helmShown = { kn: '', hdg: '', windTxt: '', shipRot: -1, windOp: -1 };
+function helmWindLabel(align) {
+  if (align < 0.09) return 'Canvas slack';
+  if (align < 0.5) return 'Wind abeam';
+  if (align < 0.87) return 'On the quarter';
+  return 'Wind astern';
+}
+function updateHelm() {
+  // Ship forward is (-sin yaw, -cos yaw) in the x/z plane, north being -z.
+  const bearing = ((-ship.yaw * 180 / Math.PI) % 360 + 360) % 360;
+  const kn = (Math.abs(ship.speed) * 1.94384).toFixed(1);
+  const deg = Math.round(bearing) % 360;
+  const hdg = `${HELM_CARDINALS[Math.round(bearing / 45) % 8]} ${String(deg).padStart(3, '0')}°`;
+  const align = -Math.sin(ship.yaw + BASE_WIND_ANGLE);
+  const windTxt = helmWindLabel(align);
+  const shipRot = Math.round(bearing * 10) / 10;
+  const windOp = Math.round(Math.min(1, 0.34 + weather.wind * 0.22) * 20) / 20;
+  if (kn !== helmShown.kn) { helmShown.kn = kn; helmKn.textContent = kn; }
+  if (hdg !== helmShown.hdg) { helmShown.hdg = hdg; helmHdg.textContent = hdg; }
+  if (windTxt !== helmShown.windTxt) {
+    helmShown.windTxt = windTxt;
+    helmWindTxt.textContent = windTxt;
+    helmWindTxt.dataset.state = align < 0.09 ? 'slack' : 'set';
+  }
+  if (shipRot !== helmShown.shipRot) {
+    helmShown.shipRot = shipRot;
+    helmShip.setAttribute('transform', `rotate(${shipRot.toFixed(1)})`);
+  }
+  if (windOp !== helmShown.windOp) {
+    helmShown.windOp = windOp;
+    helmWind.style.opacity = windOp.toFixed(2);
+  }
+}
+helmWind.setAttribute('transform', `rotate(${WIND_BEARING.toFixed(1)})`);
+
 // ---------------- Weather + sound ----------------
 const weatherBtns = new Map([...document.querySelectorAll('#weather-seg .seg-btn')].map((b) => [b.dataset.weather, b]));
 const soundBtn = $('btn-sound');
@@ -723,6 +770,7 @@ const api = {
   getLens: () => ({
     active: lens.active, visible: lens.mesh.visible, rays: lens.rays, compositing: lens.compositing, under: lens.under, shaft: lens.shaft,
     sheet: lens.sheet, drain: lens.drain, film: lens.film, splash: lens.splash, triggers: lens.triggers,
+    rain: lens.rain, rainVisible: lens.rainVisible,
     audioUnder: audio.underwater, underFreq: audio.underFilter ? audio.underFilter.frequency.value : null,
   }),
   getReef: () => ({ ...reef.stats, cell: reef.cell, active: reef.field.active }),
@@ -755,6 +803,14 @@ const api = {
     light: sky.sunLight.position.toArray().map((v) => +v.toFixed(1)),
     toneMapping: renderer.toneMapping, exposure: renderer.toneMappingExposure,
   }),
+  // Indirect "bounce" light (see sky.js) and the lanterns' real point light on the ship.
+  getBounce: () => ({
+    intensity: +sky.bounceLight.intensity.toFixed(3),
+    color: '#' + sky.bounceLight.color.getHexString(),
+    from: sky.bounceLight.position.toArray().map((v) => +v.toFixed(1)),
+    hemi: +sky.hemi.intensity.toFixed(2), sun: +sky.sunLight.intensity.toFixed(2), dark: +sky.dark.toFixed(2),
+    lantern: ship.group.children.filter((o) => o.isPointLight).map((o) => +o.intensity.toFixed(2)),
+  }),
   setSea: (v) => { seaInput.value = String(v); onSea(); },
   setJoystick: (x, y) => {
     const jx = clamp(Number(x) || 0, -1, 1), jy = clamp(Number(y) || 0, -1, 1);
@@ -786,6 +842,7 @@ function frame(now) {
     spray,
     keepOffshore: (s) => keepShipOffshore(islands, s),
   });
+  updateHelm();
   // Keep the live ripple window centred on the ship so it can sail anywhere.
   ripple.recenter(ship.baseX, ship.baseZ);
   updateCamera(dt);
@@ -794,6 +851,7 @@ function frame(now) {
   view.update(camera);
   renderer.getDrawingBufferSize(_bufSize);
   underwater.update(dt, ocean.time, _bufSize.y);
+  lens.setRain(weather.rain);
   lens.update(dt, ocean.time);
   audio.setUnderwater(underwater.immersion);
   audio.setRain(weather.rain, weather.wind, weather.storm, state.seaState);
@@ -804,6 +862,9 @@ function frame(now) {
   // Keep the sun's shadow box centred on the ship wherever she sails.
   sky.setKeyTarget(ship.baseX, ship.heave + 2.2, ship.baseZ);
   sky.update(elapsed, camera, dt);
+  // Island surface: swash runs up the beaches on the sea state, shallows catch sunlit
+  // caustics, and rain / sun / sky drive the wet sheen (see shaders/island.js).
+  tickIslands(islands, ocean.time, ocean.uniforms.uGain.value, sky.sunDir, sky.sunColor, sky.dark, sky.horizon, weather.rain, lightning.flash);
   ripple.update(dt);
   spray.setWind(Math.cos(BASE_WIND_ANGLE) * weather.wind, Math.sin(BASE_WIND_ANGLE) * weather.wind);
   spray.setFlash(lightning.flash);
@@ -812,7 +873,7 @@ function frame(now) {
   scene.background.copy(sky.horizon).multiplyScalar(0.82 + lightning.flash * 0.25);
   // V wake streaming off the stern quarters while she makes way forward.
   ocean.setWake(ship.baseX, ship.baseZ, -Math.sin(ship.yaw), -Math.cos(ship.yaw), ship.wakeStrength, dt);
-  ocean.update(dt, camera, sky, state.seaState, [rain.lines, lightning.mesh], weather, lightning);
+  ocean.update(dt, camera, sky, state.seaState, reflectHidden, weather, lightning);
   seabed.update(ocean.time, sky, camera, ocean.uniforms.uUnder.value);
   kelp.update(dt, ocean.time, sky, camera, ocean.uniforms.uGain.value, ocean.uniforms.uUnder.value);
   reef.update(dt, ocean.time, sky, camera, ocean.uniforms.uUnder.value, _bufSize.y);
@@ -827,6 +888,8 @@ function frame(now) {
   if (fog.shouldRender(lens, underNow)) {
     fog.setFrame(camera, elapsed);
     fog.render(renderer, scene, camera);
+    // Rain drops still land on the glass in front of the fogged picture.
+    lens.renderOnTop(renderer);
   } else {
     lens.renderFrame(renderer, scene, camera);
   }

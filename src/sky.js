@@ -8,6 +8,10 @@ const STORM_HORIZON = new THREE.Color('#46515d');
 const STORM_SUN = new THREE.Color('#a7b3c2');
 const STORM_HEMI = new THREE.Color('#6f7f92');
 const STORM_GROUND = new THREE.Color('#0b131c');
+// Indirect light thrown back up by the sunlit sea surface and the warm sand of the
+// islands: cool aqua when the sun is high, sandy gold when it sits low on the horizon.
+const BOUNCE_COOL = new THREE.Color('#a6dbe4');
+const BOUNCE_WARM = new THREE.Color('#e9b98a');
 
 export class Sky {
   constructor(scene) {
@@ -93,6 +97,15 @@ export class Sky {
     scene.add(this.sunLight, this.sunLight.target);
     this.hemi = new THREE.HemisphereLight(0xb9dcf6, 0x214254, 1.05);
     scene.add(this.hemi);
+
+    // Bounce (indirect) light: the brightest things in the scene are below everything
+    // else — the sunlit sea and the island sand — so they throw light back up onto the
+    // hull's night side, the undersides of sails and yards, island overhangs and reef.
+    // One shadowless directional light from beneath stands in for that bounce; see
+    // _applyWeather for how its warmth and strength follow the sun.
+    this.bounceLight = new THREE.DirectionalLight(0xa6dbe4, 0);
+    this.bounceLight.target.position.set(0, 0, 0);
+    scene.add(this.bounceLight, this.bounceLight.target);
 
     // Cold, shadowless light that only switches on for lightning flashes.
     this.flashLight = new THREE.DirectionalLight(0xd5e3ff, 0);
@@ -207,6 +220,17 @@ export class Sky {
     this.hemi.color.copy(this.baseHemiSky).lerp(STORM_HEMI, dark * 0.8);
     this.hemi.groundColor.copy(this.baseHemiGround).lerp(STORM_GROUND, dark * 0.8);
     this.hemi.intensity = this.baseHemiIntensity * (1 - dark * 0.22) + this.flash * 2.4;
+
+    // Bounce light: strongest with the sun well up, warming to sand gold as it drops,
+    // gone when the sun is on the horizon or the sky is black with cloud, and blown up
+    // for an instant by lightning. It arrives from beneath, tilted toward the sun's side.
+    const sunUp = clamp((this.sunDir.y - 0.06) / 0.56, 0, 1);   // 0 near the horizon .. 1 at 42°
+    // Ramp quickly off the horizon so golden hour over bright water still throws a warm
+    // spill onto the hull and sails, then level off with the sun's own strength.
+    const warmRamp = clamp(sunUp * 2.4, 0, 1);
+    this.bounceLight.color.copy(BOUNCE_WARM).lerp(BOUNCE_COOL, sunUp);
+    this.bounceLight.intensity = (0.45 + sunUp * 0.85) * warmRamp * (1 - dark * 0.88) * (1 - overcast * 0.28) + this.flash * 1.6;
+    this.bounceLight.position.set(-this.sunDir.x * 24, -60, -this.sunDir.z * 24).add(this.bounceLight.target.position);
     this.flashLight.color.copy(this.flashColor);
     this.flashLight.intensity = this.flash * 13;
     this.flashLight.position.copy(this.flashDir).multiplyScalar(180).add(this.flashLight.target.position);
