@@ -244,11 +244,11 @@ const GLASS_FRAG = /* glsl */ `
 // lens: the picture bends toward its centre, the rim catches the light on the side away
 // from the sky's reflection and darkens on the other). Beads sit in a jittered grid and
 // come and go with the rain amount; the big ones creep down the pane over their life and
-// fade. Every few seconds (about five on average, at random moments) the glass lets go of
-// ONE runner: a single drop starts above the top edge in a random column, slides down
-// stick-slip and wipes the beads off the corridor above its head so the glass clears
-// behind it; it thins out at the bottom edge and slides off the screen before the next
-// one lets go. The picture between drops stays untouched. RAIN_RAW draws over an already graded frame (the fog pass output
+// fade. Every 10 to 20 seconds the glass lets go of ONE runner: a single drop starts
+// above the top edge in a random column, slides down stick-slip and wipes the beads off
+// the corridor above its head so the glass clears behind it; it thins out at the bottom
+// edge and slides off the screen, then the glass stays clean until the next one lets go.
+// The picture between drops stays untouched. RAIN_RAW draws over an already graded frame (the fog pass output
 // copied from the canvas) and skips tone mapping; otherwise the scene target is linear.
 const RAIN_BODY = /* glsl */ `
   precision highp float;
@@ -281,13 +281,14 @@ const RAIN_BODY = /* glsl */ `
     return 0.12 * sin(y * 1.35 + ph) + 0.05 * sin(y * 3.1 + ph * 2.3);
   }
   // ---- One drop at a time ----
-  // Drops let go one by one: drop number k launches about DRIP_PERIOD seconds after drop
-  // k-1, drifting either way by up to DRIP_JITTER of the period, so the moments are
-  // random (roughly 2.6 to 7.4 s apart) but average about five seconds.
-  const float DRIP_PERIOD = 5.0;
-  const float DRIP_JITTER = 0.24;
+  // Drops let go one by one, 10 to 20 seconds apart: drop number k launches somewhere
+  // in the first DRIP_SPREAD seconds of its DRIP_PERIOD-second slot, so the wait
+  // before the next drop is DRIP_PERIOD plus a random offset of -DRIP_SPREAD..+DRIP_SPREAD.
+  // The glass is clean between drops.
+  const float DRIP_PERIOD = 15.0;
+  const float DRIP_SPREAD = 5.0;
   float launchTime(float k) {
-    return (k + (hash12(vec2(k, 7.31)) * 2.0 - 1.0) * DRIP_JITTER) * DRIP_PERIOD;
+    return k * DRIP_PERIOD + DRIP_SPREAD * hash12(vec2(k, 7.31));
   }
   // The column (integer index) a drop takes: anywhere from edge to edge of the glass.
   float dropCol(float k, float aspect) {
@@ -339,9 +340,8 @@ const RAIN_BODY = /* glsl */ `
     float xcol = cp.x / COL_W;
     float wipe = 0.0;
     float n = floor(t / DRIP_PERIOD);
-    // The drops that could still be on the glass (checked for the previous two and the
-    // one about to start).
-    for (int i = -2; i <= 1; i++) {
+    // The drops that could still be on the glass (the previous, this and the next slot).
+    for (int i = -1; i <= 1; i++) {
       float col, yH, rH, ph;
       if (!dropAt(n + float(i), t, amount, uAspect, col, yH, rH, ph)) continue;
       float dy = yH - ycol;
@@ -399,7 +399,7 @@ const RAIN_BODY = /* glsl */ `
     float ycol = (0.5 - p.y) / COL_W;
     float xcol = p.x / COL_W;
     float n = floor(t / DRIP_PERIOD);
-    for (int i = -2; i <= 1; i++) {
+    for (int i = -1; i <= 1; i++) {
       float col, yH, rH, ph;
       if (!dropAt(n + float(i), t, amount, uAspect, col, yH, rH, ph)) continue;
       float fx = xcol - col - 0.5;          // -0.5..0.5 across this drop's column
