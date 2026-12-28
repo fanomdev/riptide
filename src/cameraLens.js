@@ -244,10 +244,11 @@ const GLASS_FRAG = /* glsl */ `
 // lens: the picture bends toward its centre, the rim catches the light on the side away
 // from the sky's reflection and darkens on the other). Beads sit in a jittered grid and
 // come and go with the rain amount; the big ones creep down the pane over their life and
-// fade. Runners slide slowly down the glass in a few columns, stick-slip, and wipe the
-// beads off the corridor above their heads so the glass clears behind them; each runner
-// thins out as it reaches the bottom edge and slides off the screen. The picture between
-// drops stays untouched. RAIN_RAW draws over an already graded frame (the fog pass output
+// fade. Every few seconds (about five on average, at random moments) the glass lets go of
+// ONE runner: a single drop starts above the top edge in a random column, slides down
+// stick-slip and wipes the beads off the corridor above its head so the glass clears
+// behind it; it thins out at the bottom edge and slides off the screen before the next
+// one lets go. The picture between drops stays untouched. RAIN_RAW draws over an already graded frame (the fog pass output
 // copied from the canvas) and skips tone mapping; otherwise the scene target is linear.
 const RAIN_BODY = /* glsl */ `
   precision highp float;
@@ -279,22 +280,41 @@ const RAIN_BODY = /* glsl */ `
   float runWob(float y, float ph) {
     return 0.12 * sin(y * 1.35 + ph) + 0.05 * sin(y * 3.1 + ph * 2.3);
   }
-  // Is there a runner in this column at this rain amount?
-  bool runnerOn(float col, float amount) {
-    return hash12(vec2(col, 23.09)) <= amount * 0.92 + 0.05;
+  // ---- One drop at a time ----
+  // Drops let go one by one: drop number k launches about DRIP_PERIOD seconds after drop
+  // k-1, drifting either way by up to DRIP_JITTER of the period, so the moments are
+  // random (roughly 2.6 to 7.4 s apart) but average about five seconds.
+  const float DRIP_PERIOD = 5.0;
+  const float DRIP_JITTER = 0.24;
+  float launchTime(float k) {
+    return (k + (hash12(vec2(k, 7.31)) * 2.0 - 1.0) * DRIP_JITTER) * DRIP_PERIOD;
   }
-  // Where the runner's head is (downward, in column units; negative = above the screen).
-  // Stick-slip: it hangs, gathers water, then slips a little further down.
-  float runnerHead(float col, float t, float amount, out float rH, out float ph) {
-    float r1 = hash12(vec2(col, 3.17));
-    float r2 = hash12(vec2(col, 9.41));
-    float r3 = hash12(vec2(col, 15.73));
-    float v = mix(0.40, 0.78, r1) * (0.70 + 0.45 * amount);
-    // Stick-slip: the head stalls for a beat, gathers water, then slips on down the pane.
-    float travel = r2 * RUN_L + t * v + 0.40 * sin(t * (0.30 + 0.25 * r3) + r2 * 37.0);
+  // The column (integer index) a drop takes: anywhere from edge to edge of the glass.
+  float dropCol(float k, float aspect) {
+    float hc = floor(aspect / (2.0 * COL_W));
+    return floor(hash12(vec2(k, 19.73)) * (2.0 * hc + 1.0)) - hc;
+  }
+  // State of drop k at time t. False when it is not on the glass; otherwise its column,
+  // head row (downward, in column units; negative = above the screen), head radius and
+  // course phase. Stick-slip: the head stalls for a beat, gathers water, then slips on.
+  bool dropAt(float k, float t, float amount, float aspect, out float col, out float yH, out float rH, out float ph) {
+    col = 0.0; yH = 0.0; rH = 0.0; ph = 0.0;
+    // Lighter rain lets fewer drops go.
+    if (hash12(vec2(k, 27.1)) > 0.30 + 0.72 * amount) return false;
+    float r1 = hash12(vec2(k, 3.17));
+    float r2 = hash12(vec2(k, 9.41));
+    float r3 = hash12(vec2(k, 15.73));
+    float v = mix(1.70, 2.25, r1) * (0.86 + 0.28 * amount);
+    float tau = t - launchTime(k);
+    if (tau < 0.0 || tau >= RUN_L / v) return false;
+    float w = 0.55 + 0.50 * r3;
+    float ph0 = r2 * 37.0;
+    float travel = tau * v + 0.32 * (sin(tau * w + ph0) - sin(ph0));
+    col = dropCol(k, aspect);
+    yH = travel - 0.9;
     rH = 0.20 + 0.11 * r3;
     ph = r1 * 6.2831;
-    return mod(travel, RUN_L) - 0.9;
+    return true;
   }
 
   // A dome-shaped drop radius r (in the same units as d). Adds its refraction gradient
@@ -317,13 +337,13 @@ const RAIN_BODY = /* glsl */ `
   float swept(vec2 cp, float t, float amount) {
     float ycol = (0.5 - cp.y) / COL_W;
     float xcol = cp.x / COL_W;
-    float cx = floor(xcol);
     float wipe = 0.0;
-    for (int i = -1; i <= 1; i++) {
-      float col = cx + float(i);
-      if (!runnerOn(col, amount)) continue;
-      float rH, ph;
-      float yH = runnerHead(col, t, amount, rH, ph);
+    float n = floor(t / DRIP_PERIOD);
+    // The drops that could still be on the glass (checked for the previous two and the
+    // one about to start).
+    for (int i = -2; i <= 1; i++) {
+      float col, yH, rH, ph;
+      if (!dropAt(n + float(i), t, amount, uAspect, col, yH, rH, ph)) continue;
       float dy = yH - ycol;
       if (dy < -0.2 || dy > 5.8) continue;
       float across = abs(xcol - (col + 0.5 + runWob(ycol, ph)));
@@ -372,19 +392,18 @@ const RAIN_BODY = /* glsl */ `
     }
   }
 
-  // Running drops: one runner per column, sliding slowly down the glass. Each has a
-  // round head and a wet thread tapering above it; the head thins out as it reaches the
+  // Running drops: one at a time. A drop that has let go slides down its own column with
+  // a round head and a wet thread tapering above it; the head thins out as it reaches the
   // bottom of the screen and drops out of sight.
   void runners(vec2 p, float t, float amount, inout vec2 g, inout float h, inout vec2 rim) {
     float ycol = (0.5 - p.y) / COL_W;
     float xcol = p.x / COL_W;
-    float cx = floor(xcol);
-    float fx = xcol - cx - 0.5;            // -0.5..0.5 across this column
-    for (int i = -1; i <= 1; i++) {
-      float col = cx + float(i);
-      if (!runnerOn(col, amount)) continue;
-      float rH, ph;
-      float yH = runnerHead(col, t, amount, rH, ph);
+    float n = floor(t / DRIP_PERIOD);
+    for (int i = -2; i <= 1; i++) {
+      float col, yH, rH, ph;
+      if (!dropAt(n + float(i), t, amount, uAspect, col, yH, rH, ph)) continue;
+      float fx = xcol - col - 0.5;          // -0.5..0.5 across this drop's column
+      if (abs(fx) > 0.8 + 0.25 * rH) continue;
 
       // How far the head is above the bottom edge of the screen (negative = below it).
       float above = 1.0 - yH * COL_W;
@@ -724,7 +743,9 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
     // ---- Rain on the lens: beads and runners when it rains above water, once the
     // surface sheet has gone (the sheet owns the glass while it drains). ----
     rainU.uRain.value = rain;
-    rainVis = rain > 0.02 && sheetEnabled && sheet <= 0.002 && underwater.immersion < 0.02;
+    // The drops on the lens are a single overlay quad, so every graphics tier keeps
+    // them; only the surfacing water sheet is skipped on the lightest tier.
+    rainVis = rain > 0.02 && sheet <= 0.002 && underwater.immersion < 0.02;
     return mesh.visible || rayMesh.visible || rainVis;
   }
 

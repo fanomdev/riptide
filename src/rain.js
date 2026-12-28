@@ -1,7 +1,8 @@
 /**
- * Rain: GPU-animated streaks around the camera plus CPU rain-drop impacts
- * that feed the shared ripple field (so drops make real, travelling ripples
- * that bob floaters) and drive the splash sparkle in the ocean shader.
+ * Rain: single falling streaks around the camera (one at a time, 10-20 s apart, picked
+ * by the event schedule in the vertex shader) plus CPU rain-drop impacts that feed the
+ * shared ripple field (so drops make real, travelling ripples that bob floaters) and
+ * drive the splash sparkle in the ocean shader.
  */
 import * as THREE from 'three';
 import { clamp } from './math.js';
@@ -24,6 +25,7 @@ export class Rain {
     const ranks = new Float32Array(verts);
     const ends = new Float32Array(verts);
     const speeds = new Float32Array(verts);
+    const index = new Float32Array(verts);
     for (let i = 0; i < DROPS; i++) {
       const sx = Math.random(), sy = Math.random(), sz = Math.random();
       const rank = Math.random();
@@ -34,6 +36,7 @@ export class Rain {
         ranks[v] = rank;
         ends[v] = e;
         speeds[v] = speed;
+        index[v] = i;
       }
     }
     geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(verts * 3), 3));
@@ -41,6 +44,7 @@ export class Rain {
     geo.setAttribute('aRank', new THREE.BufferAttribute(ranks, 1));
     geo.setAttribute('aEnd', new THREE.BufferAttribute(ends, 1));
     geo.setAttribute('aSpeed', new THREE.BufferAttribute(speeds, 1));
+    geo.setAttribute('aIndex', new THREE.BufferAttribute(index, 1));
 
     this.uniforms = {
       uTime: { value: 0 },
@@ -48,6 +52,7 @@ export class Rain {
       uBox: { value: new THREE.Vector3(34, 26, 34) },
       uWind: { value: new THREE.Vector3(2, 0, 1) },
       uDensity: { value: 0 },
+      uDrops: { value: DROPS },
       uLen: { value: 1 },
       uFlash: { value: 0 },
       uTint: { value: new THREE.Color('#c3d2df') },
@@ -66,6 +71,7 @@ export class Rain {
         uniform vec3 uBox;
         uniform vec3 uWind;
         uniform float uDensity;
+        uniform float uDrops;
         uniform float uLen;
         uniform float uFlash;
         uniform vec3 uTint;
@@ -74,12 +80,27 @@ export class Rain {
         attribute float aRank;
         attribute float aEnd;
         attribute float aSpeed;
+        attribute float aIndex;
         varying float vAlpha;
         varying vec3 vCol;
+        float h11(float n) { return fract(sin(n * 127.1 + 311.7) * 43758.5453); }
         void main() {
-          float on = step(aRank, uDensity);
+          // One streak lets go at a time. Event k starts at 15*k + 5*h(k) seconds, so the
+          // wait between two streaks is 10 to 20 seconds; it falls through the box once
+          // and is gone until the next event picks its drop.
+          float on = 0.0;
           float span = uBox.y;
-          float fall = mod(aSeed.y * span - uTime * aSpeed, span);
+          float fall = 0.0;
+          float n = floor(uTime / 15.0);
+          for (int i = -1; i <= 1; i++) {
+            float k = n + float(i);
+            float tau = uTime - (15.0 * k + 5.0 * h11(k));
+            if (tau < 0.0 || tau > span / max(aSpeed, 1.0)) continue;
+            if (h11(k + 7.0) > 0.30 + 0.70 * uDensity) continue;      // lighter rain lets fewer go
+            if (abs(aIndex - floor(h11(k + 40.0) * uDrops)) > 0.5) continue;
+            on = 1.0;
+            fall = span - tau * aSpeed;
+          }
           vec3 p;
           p.x = uCenter.x + (aSeed.x - 0.5) * uBox.x;
           p.z = uCenter.z + (aSeed.z - 0.5) * uBox.z;
@@ -97,7 +118,7 @@ export class Rain {
           float fade = smoothstep(0.4, 2.4, depth) * (1.0 - smoothstep(34.0, 58.0, depth));
           // Drops fade out as they reach the sea instead of popping at the wrap line.
           float ground = smoothstep(-2.4, 0.2, p.y);
-          vAlpha = on * fade * ground * mix(0.16, 0.42, uDensity);
+          vAlpha = on * fade * ground * mix(0.30, 0.46, uDensity);
           vCol = mix(uTint, uFlashColor, clamp(uFlash * 0.9, 0.0, 1.0)) * (0.62 + uFlash * 1.35);
         }
       `,
