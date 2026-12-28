@@ -319,3 +319,9 @@ src/objects.js        unused procedural prop catalogue (kept from the earlier fl
 src/physics.js        unused rigid-body buoyancy solver (kept from the earlier floating-object version)
 tests/smoke.mjs       headless browser checks (camera, sailing, sails, V wake, wheel, open map, kelp placement/LOD/sway/shading, wave splash, wave slider, joystick, ripples, weather, lightning timing, layered sound + loaded recordings, dive + underwater immersion, sun-shaft lens + surfacing water sheet + underwater audio, islands, wind sails, mobile layout)
 ```
+
+## License
+
+Riptide is released under the [MIT License](LICENSE) © 2026 fanomdev. Bundled third-party
+components keep their own licenses: three.js (MIT) and the Basis Universal KTX2 transcoder
+in `public/basis/` (Apache-2.0).

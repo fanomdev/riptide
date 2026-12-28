@@ -2,6 +2,7 @@
   "name": "riptide",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "Riptide — a code-only interactive ocean with real buoyancy physics",
   "scripts": {
