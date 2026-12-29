@@ -340,11 +340,18 @@ export class Ocean {
     const visibility = hidden.map((o) => o.visible);
     for (const o of hidden) o.visible = false;
 
+    // The mirror copy of the sky is only seen through rippled water, so its cloud deck
+    // is marched with half the steps: the same banks, about half the cost of the pass.
+    const skyU = this._sky && this._sky.uniforms;
+    const skySteps = skyU ? skyU.uCloudSteps.value : 0;
+    if (skyU) skyU.uCloudSteps.value = Math.max(24, Math.round(skySteps * 0.5));
+
     renderer.setRenderTarget(this.reflectTarget);
     renderer.autoClear = true;
     renderer.clear();
     renderer.render(this.scene, rc);
 
+    if (skyU) skyU.uCloudSteps.value = skySteps;
     hidden.forEach((o, i) => { o.visible = visibility[i]; });
     renderer.setRenderTarget(previousTarget);
     renderer.autoClear = previousAutoClear;
@@ -353,6 +360,7 @@ export class Ocean {
   update(dt, camera, sky, seaState, hiddenForReflection = [], weather = null, lightning = null) {
     this.time += dt;
     this._seaState = seaState;
+    this._sky = sky;
     const u = this.uniforms;
     u.uTime.value = this.time;
     u.uGain.value = seaAmplitude(seaState);

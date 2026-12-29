@@ -21,6 +21,7 @@ export const SKY_FRAG = /* glsl */ `
   uniform float uOvercast;
   uniform float uDark;
   uniform float uSunVis;
+  uniform float uSunCloud;     // cloud transmittance toward the sun (CPU mirror, see sky.js)
   uniform float uFlash;
   uniform vec3 uFlashDir;
   uniform vec3 uFlashColor;
@@ -89,6 +90,12 @@ export const SKY_FRAG = /* glsl */ `
   const float CLOUD_FAR = 26000.0;
   const float CLOUD_EXT = 0.0058;
   const float CLOUD_LSTEP = 130.0;
+  // Longest march step (metres). A steep ray crosses the 960 m slab in well under one
+  // period of the finest noise, so the full 72-step preset would sample the same air
+  // again and again down its short path; steps never grow past this, while grazing
+  // rays that cross many kilometres still take every one of the preset steps.
+  const float CLOUD_STEP = 44.0;
+  const float CLOUD_MIN_STEPS = 20.0;
 
   float hgPhase(float c, float g) {
     float g2 = g * g;
@@ -115,10 +122,6 @@ export const SKY_FRAG = /* glsl */ `
     // so towers billow up over time instead of sliding past as a frozen picture.
     vec3 wind = vec3(0.90, 0.0, 0.44) * uCloudDrift;
     vec3 w = pos - wind * uTime + vec3(0.0, uTime * 1.5, 0.0);
-    // Every cumulus column has its own base height, so the deck never shows one flat
-    // shelf line running across the horizon.
-    float baseShift = (textureLod(uCloudNoise, vec3(w.x * 0.00018 + 0.53, 0.71, w.z * 0.00018 + 0.19), cloudLod(foot, 0.00018)).g - 0.5) * 0.18;
-    float hf = clamp((pos.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE) - baseShift, 0.0, 1.0);
     // Weather field: where the cumulus sit and the clear blue lanes between them.
     float wx = textureLod(uCloudNoise, vec3(w.x * 0.00018, 0.37, w.z * 0.00018), cloudLod(foot, 0.00018)).r;
     float cover = clamp(uCloudCover * mix(0.15, 1.28, smoothstep(0.36, 0.62, wx)) + uOvercast * 0.62, 0.0, 1.0);
@@ -128,11 +131,20 @@ export const SKY_FRAG = /* glsl */ `
     float rb = textureLod(uCloudNoise, q, cloudLod(foot, 0.00050)).r;
     float gm = textureLod(uCloudNoise, q * 2.1 + vec3(0.23, 0.11, 0.61), cloudLod(foot, 0.00105)).g;
     float base = rb * 0.66 + gm * 0.34;
+    float thr = mix(0.98, 0.50, cover);
+    float edge = 0.055 + soft;
+    // Early out for empty air before sampling the column base height: the base and
+    // rounded top can add at most 0.40 and the billows 0.41, so where even all of that
+    // stays under the threshold the field is exactly zero. Skips a texture tap on every
+    // empty step (most of a clear-sky march) without changing any cloud pixel.
+    if (base + 0.61 < thr - edge) return 0.0;
+    // Every cumulus column has its own base height, so the deck never shows one flat
+    // shelf line running across the horizon.
+    float baseShift = (textureLod(uCloudNoise, vec3(w.x * 0.00018 + 0.53, 0.71, w.z * 0.00018 + 0.19), cloudLod(foot, 0.00018)).g - 0.5) * 0.18;
+    float hf = clamp((pos.y - CLOUD_BASE) / (CLOUD_TOP - CLOUD_BASE) - baseShift, 0.0, 1.0);
     float top = 1.0 - smoothstep(0.45, 1.0, hf);
     float bot = smoothstep(0.0, 0.09 + soft, hf);
     float lift = base + top * 0.26 + bot * 0.14 - 0.20;
-    float thr = mix(0.98, 0.50, cover);
-    float edge = 0.055 + soft;
     // Early out for empty air: the billows can raise the field by at most ~0.4.
     if (lift + 0.40 < thr - edge) return 0.0;
     // Cauliflower billows and fine wisps eat into the edges (main march only).
@@ -142,28 +154,6 @@ export const SKY_FRAG = /* glsl */ `
       lift += detail * ((bil - 0.5) * 0.62 + (fin - 0.5) * 0.20);
     }
     return smoothstep(thr - edge, thr + edge, lift) * bot;
-  }
-
-  // How much of the sun's light gets through the deck from the camera: 1 is open sky,
-  // 0 is a cloud sitting over the sun. Marches the same slab and field as the view
-  // march, from the sun's side, so when a cloud drifts over the sun its glow, corona
-  // and shafts are cut from that patch of sky instead of shining through the cloud.
-  float cloudSunVis(vec3 ro, vec3 ld) {
-    if (ld.y < 0.004) return 1.0;
-    float a0 = max((CLOUD_BASE - ro.y) / ld.y, 0.0);
-    float a1 = min((CLOUD_TOP - ro.y) / ld.y, CLOUD_FAR);
-    if (a1 <= a0) return 1.0;
-    float dt = (a1 - a0) / 12.0;
-    float soft = clamp(dt * 0.00030, 0.0, 0.34);
-    float foot = max(dt, 70.0);
-    float T = 1.0;
-    for (int i = 0; i < 12; i++) {
-      vec3 pos = ro + ld * (a0 + (float(i) + 0.5) * dt);
-      float dens = cloudDensity(pos, 1.0, soft, foot);
-      T *= exp(-dens * CLOUD_EXT * dt);
-      if (T < 0.02) break;
-    }
-    return T;
   }
 
   void main() {
@@ -183,7 +173,7 @@ export const SKY_FRAG = /* glsl */ `
     // Warm forward scattering hugging the sun only; keeps the rest of the sky blue.
     // The sun fades out behind rain and storm cloud (uSunVis).
     // A cloud over the sun cuts the light from that patch of sky.
-    float sunCl = (uSunVis > 0.01 && sun.y > 0.004) ? cloudSunVis(uCamPos, sun) : 1.0;
+    float sunCl = uSunCloud;
     col += uSunColor * vec3(1.0, 0.70, 0.42) * 0.085 * pow(sd, 5.0) * (0.30 + 0.70 * exp(-max(h, 0.0) * 5.0)) * uSunVis * mix(1.0, sunCl, 0.80);
     col += uSunColor * 0.11 * pow(sd, 30.0) * uSunVis * mix(1.0, sunCl, 0.90);
     col += uSunColor * 0.42 * pow(sd, 220.0) * uSunVis * sunCl;
@@ -281,8 +271,10 @@ export const SKY_FRAG = /* glsl */ `
       float t0 = max((CLOUD_BASE - ro.y) / d.y, 0.0);
       float t1 = min((CLOUD_TOP - ro.y) / d.y, CLOUD_FAR);
       if (t1 > t0) {
-        float steps = max(uCloudSteps, 4.0);
-        float dt = (t1 - t0) / steps;
+        float path = t1 - t0;
+        float maxSteps = max(uCloudSteps, 4.0);
+        float steps = clamp(ceil(path / CLOUD_STEP), min(CLOUD_MIN_STEPS, maxSteps), maxSteps);
+        float dt = path / steps;
         // Sub-step offset from interleaved gradient noise: every pixel starts its march
         // at a different point inside its first step, so the samples never line up into
         // stacked sheets (the horizontal stripes slicing through the cloud banks).

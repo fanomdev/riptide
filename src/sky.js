@@ -35,15 +35,18 @@ const MOON_EL_HIGH = 0.155;   // radians: ~9° up at full night
 const MOON_RISE_SUN_HI = 7;   // sun elevation (deg) where the moon starts to lift off the sea
 const MOON_RISE_SUN_LO = -14; // sun elevation (deg) where it has reached its full height
 
-// Cloud deck geometry and the CPU mirror of the shader's cloud field (see cloudDensity and
-// cloudSunVis in shaders/sky.js). The sky shader fades the sun disc, glow and shafts with
-// the cloud transmittance toward the sun; the mirror below answers the same question on
-// the CPU so the sea's glitter, the key light and the ambient can dim with it.
+// Cloud deck geometry and the CPU mirror of the shader's cloud field (see cloudDensity in
+// shaders/sky.js). Each frame the mirror below marches the deck toward the sun to get the
+// cloud transmittance there, so the sun disc, glow and shafts fade behind a cloud (uSunCloud)
+// and the sea's glitter, the key light and the ambient dim with it.
 const CLOUD_BASE = 560;
 const CLOUD_TOP = 1520;
 const CLOUD_FAR = 26000;
 const CLOUD_EXT = 0.0058;
 const NOISE_N = 64;
+// Sky dome radius: inside camera.far (60000) and the sea disc rim (45000) so it can be
+// depth-tested against the scene instead of being redrawn behind it.
+const SKY_RADIUS = 42000;
 
 // Wrapped trilinear tap into the baked cloud noise volume at tile coordinates.
 function cloudTap(data, ch, x, y, z) {
@@ -129,6 +132,10 @@ export class Sky {
       uOvercast: { value: 0 },
       uDark: { value: 0 },
       uSunVis: { value: 1 },
+      // Sun light that gets through the cloud deck toward the sun (1 = open, 0 = a cloud
+      // sits over it), mirrored from the CPU sun-occlusion march in update() so the
+      // shader does not have to remarch the deck for every sky pixel.
+      uSunCloud: { value: 1 },
       uFlash: { value: 0 },
       uFlashDir: { value: this.flashDir },
       uFlashColor: { value: this.flashColor },
@@ -148,18 +155,24 @@ export class Sky {
     };
 
     this.mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(9000, 48, 32),
+      // Radius sits just inside the far plane and the 45 km sea rim (see ocean.js), so the
+      // dome can be depth-tested against everything in front of it.
+      new THREE.SphereGeometry(SKY_RADIUS, 48, 32),
       new THREE.ShaderMaterial({
         glslVersion: THREE.GLSL3,
         vertexShader: SKY_VERT,
         fragmentShader: SKY_FRAG,
         uniforms: this.uniforms,
         side: THREE.BackSide,
-        depthTest: false,
+        // Depth-tested and drawn after every opaque object: the sea, hull, sails and
+        // islands reject the pixels they cover before the cloud raymarch ever runs, so
+        // only the sky that is actually visible is marched. Transparent layers (rain,
+        // spray, lens, ocean) still draw on top afterwards.
+        depthTest: true,
         depthWrite: false,
       })
     );
-    this.mesh.renderOrder = -100;
+    this.mesh.renderOrder = 1000;
     this.mesh.frustumCulled = false;
     scene.add(this.mesh);
 
@@ -239,7 +252,7 @@ export class Sky {
   }
 
   // Fraction of the sun's light blocked by the deck this frame: march the slab from the
-  // camera toward the sun, the same way the sky shader's cloudSunVis does.
+  // camera toward the sun through the same field the sky shader draws.
   _sunOcclusion(cam, t) {
     const s = this.sunDir;
     if (s.y < 0.004 || this.night > 0.5) return 0;
@@ -416,6 +429,7 @@ export class Sky {
 
   update(elapsed, camera, dt = 1 / 60) {
     this.sunOccl = this._sunOcclusion(camera.position, elapsed);
+    this.uniforms.uSunCloud.value = 1 - clamp(this.sunOccl, 0, 1);
     if (this._targetElevation !== undefined) {
       this.elevation = damp(this.elevation, this._targetElevation, 3.2, dt);
       this._applySun();
