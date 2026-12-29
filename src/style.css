@@ -74,6 +74,12 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .live { display: inline-flex; align-items: center; gap: 6px; color: var(--aqua); letter-spacing: 0.14em; font-size: 9px; }
 .live i { width: 5px; height: 5px; border-radius: 50%; background: var(--aqua); box-shadow: 0 0 0 3px rgba(135, 233, 226, 0.15); animation: pulse 2.4s ease-in-out infinite; }
+/* The Live chip doubles as the switch: running cycle / held for hand control. */
+.live-btn { -webkit-appearance: none; appearance: none; border: 0; background: transparent; padding: 0; margin: 0; cursor: pointer; font: inherit; text-transform: uppercase; transition: color 0.25s ease; }
+.live-btn:hover { color: #f4fbfc; }
+.live-btn[aria-pressed="false"] { color: rgba(222, 243, 246, 0.55); }
+.live-btn[aria-pressed="false"] i { background: transparent; box-shadow: inset 0 0 0 1px rgba(222, 243, 246, 0.5); animation: none; }
+.live-btn:focus-visible { outline: 2px solid var(--aqua); outline-offset: 3px; border-radius: 3px; }
 @keyframes pulse { 50% { opacity: 0.4; box-shadow: 0 0 0 6px rgba(135, 233, 226, 0.03); } }
 
 /* ---------- Helm instruments ---------- */
@@ -99,6 +105,28 @@ button { -webkit-tap-highlight-color: transparent; }
 .helm-dot { color: var(--faint); }
 #helm-wind-txt { transition: color 0.3s ease; }
 #helm-wind-txt[data-state="slack"] { color: var(--gold); }
+.hd-goal path { fill: var(--gold); stroke: rgba(4, 19, 31, 0.6); stroke-width: 0.8; stroke-linejoin: round; }
+#helm-goal { transition: opacity 0.35s ease; }
+#helm-goal.off { opacity: 0; }
+#helm-goal.near path { animation: goalPulse 1.5s ease-in-out infinite; }
+@keyframes goalPulse { 50% { opacity: 0.35; } }
+
+/* ---------- Logbook (quiet goals) ---------- */
+.logbook { top: 158px; left: 28px; width: 238px; padding: 13px 15px 12px; pointer-events: none; }
+.logbook .panel-head { padding-bottom: 8px; margin-bottom: 8px; }
+.logbook .panel-head output { color: var(--gold); letter-spacing: 0.08em; font-variant-numeric: tabular-nums; }
+.log-list { list-style: none; display: flex; flex-direction: column; gap: 1px; }
+.log-row { display: flex; align-items: center; gap: 7px; padding: 2.5px 0; font-size: 11.5px; letter-spacing: 0.01em; color: var(--muted); }
+.log-dot { width: 5px; height: 5px; border-radius: 50%; flex: none; border: 1px solid rgba(190, 230, 240, 0.42); background: transparent; transition: background 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease; }
+.log-name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.log-meta { flex: none; font-family: var(--mono); font-size: 8.5px; letter-spacing: 0.06em; text-transform: uppercase; color: var(--faint); font-variant-numeric: tabular-nums; }
+.log-row.found .log-dot { background: var(--gold); border-color: var(--gold); box-shadow: 0 0 0 3px rgba(255, 209, 140, 0.15); }
+.log-row.found .log-name { color: var(--paper); }
+.log-row.found .log-meta { color: rgba(255, 209, 140, 0.72); }
+.log-foot, .log-next { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px solid rgba(190, 230, 240, 0.11); font-family: var(--mono); font-size: 8.5px; letter-spacing: 0.14em; text-transform: uppercase; color: rgba(222, 243, 246, 0.68); }
+.log-foot output, .log-next output { min-width: 0; letter-spacing: 0.06em; text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.log-foot output { color: var(--aqua); flex: none; }
+.log-next output { color: var(--gold); }
 
 .conditions { top: 22px; right: 24px; width: 252px; padding: 16px 18px 15px; }
 .conditions label { display: block; margin-top: 13px; }
@@ -281,6 +309,7 @@ body.ui-hidden .ui-toggle { color: var(--aqua); }
   .fs-toggle { left: 124px; }
   .repo-link { left: 20px; bottom: 24px; }
   .helm { top: 122px; left: 20px; }
+  .logbook { top: 186px; left: 20px; }
   #toast { bottom: 84px; }
 }
 @media (max-width: 720px) {
@@ -308,6 +337,13 @@ body.ui-hidden .ui-toggle { color: var(--aqua); }
   .repo-link svg { width: 10px; height: 10px; }
   .helm { top: 104px; left: 14px; gap: 8px; padding: 6px 12px 6px 7px; }
   .helm-dial { width: 38px; height: 38px; }
+  .logbook { top: 152px; left: 14px; width: 156px; padding: 9px 11px 8px; border-radius: 13px; }
+  .logbook .panel-head { padding-bottom: 6px; margin-bottom: 6px; font-size: 8px; gap: 6px; }
+  .log-row { font-size: 9.5px; padding: 1.5px 0; gap: 5px; }
+  .log-meta { display: none; }
+  .log-foot, .log-next { margin-top: 6px; padding-top: 6px; font-size: 7.5px; gap: 5px; }
+  .log-next { flex-direction: column; gap: 2px; }
+  .log-next output { text-align: left; }
   .helm-speed b { font-size: 15px; }
   .helm-speed span { font-size: 7.5px; }
   .helm-sub { font-size: 7.5px; gap: 4px; letter-spacing: 0.05em; }

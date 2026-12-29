@@ -707,7 +707,9 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
     const clar = ocean && ocean.uniforms.uClarity ? (ocean.uniforms.uClarity.value - 0.15) / 0.85 : 0.8;
     // Low sun still throws readable shafts; full strength once it is well up, damped by
     // storm cloud and murky water.
-    shaft = under * (0.45 + 0.55 * smoothstep(0.01, 0.38, sunUp)) * (1 - 0.55 * clamp(storm, 0, 1)) * (0.62 + 0.38 * clamp(clar, 0, 1));
+    // Night dims the shafts to a fraction of their daylight strength.
+    const nightDim = 1 - 0.55 * clamp((sky && sky.night) || 0, 0, 1);
+    shaft = under * (0.45 + 0.55 * smoothstep(0.01, 0.38, sunUp)) * (1 - 0.55 * clamp(storm, 0, 1)) * (0.62 + 0.38 * clamp(clar, 0, 1)) * nightDim;
 
     // ---- Overlay / glass uniforms ----
     uniforms.uTime.value = time;
@@ -726,13 +728,16 @@ export function createCameraLens({ scene, camera, underwater, audio = null, sky 
     light.uTanHalfFov.value = tanHalf;
     light.uCamPos.value.setFromMatrixPosition(camera.matrixWorld);
     light.uCamWorld.value.set(m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]);
-    if (sky && sky.sunDir) light.uSunDir.value.copy(sky.sunDir);
-    // Looking up into the sun, the march stacks light across the whole frame; ease the
-    // overlay back there so the view never whites out. Side-on and away from the sun the
+    const keyDir = sky ? (sky.keyDir || sky.sunDir) : null;
+    if (keyDir) light.uSunDir.value.copy(keyDir);
+    // Low golden-hour sun (and the moon's shallow angle) warm the shafts.
+    if (light.uRayGold) light.uRayGold.value = clamp((sky && sky.golden) || 0, 0, 1);
+    // Looking up into the key light, the march stacks light across the whole frame; ease
+    // the overlay back there so the view never whites out. Side-on and away from it the
     // shafts stay at full strength and read as angled beams.
     let faceSun = 0;
-    if (sky && sky.sunDir) {
-      const s = sky.sunDir;
+    if (keyDir) {
+      const s = keyDir;
       faceSun = smoothstep(0.25, 0.92, Math.max(-(m[8] * s.x + m[9] * s.y + m[10] * s.z), 0));
     }
     light.uRayMix.value = clamp(shaft * 0.95 * (1 - 0.62 * faceSun), 0, 1);

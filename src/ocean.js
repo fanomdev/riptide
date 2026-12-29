@@ -118,6 +118,7 @@ export class Ocean {
       uFoamColor: { value: new THREE.Color('#f2f7fb') },
       uReflectivity: { value: 0.88 },
       uClarity: { value: 0.58 },
+      uNight: { value: 0 },
       uFoamAmount: { value: 1.0 },
       uStorm: { value: 0 },
       uRain: { value: 0 },
@@ -356,11 +357,14 @@ export class Ocean {
     u.uTime.value = this.time;
     u.uGain.value = seaAmplitude(seaState);
     u.uCamPos.value.setFromMatrixPosition(camera.matrixWorld);
-    u.uSunDir.value.copy(sky.sunDir);
-    u.uSunColor.value.copy(sky.sunColor);
-    u.uSunIntensity.value = sky.specIntensity;
+    // Key light for the glitter: the sun by day, the moon once night falls (sky.key*),
+    // with the old sun fields as the fallback.
+    u.uSunDir.value.copy(sky.keyDir || sky.sunDir);
+    u.uSunColor.value.copy(sky.keyColor || sky.sunColor);
+    u.uSunIntensity.value = sky.keySpec != null ? sky.keySpec : sky.specIntensity;
     u.uZenith.value.copy(sky.zenith);
     u.uHorizon.value.copy(sky.horizon);
+    u.uNight.value = sky.night || 0;
     u.uStorm.value = weather ? weather.dark : 0;
     u.uRain.value = weather ? weather.rain : 0;
     u.uFlash.value = lightning ? lightning.flash : 0;

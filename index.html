@@ -54,11 +54,23 @@
         <g class="hd-ship" id="helm-ship" transform="rotate(0)">
           <path d="M0 -7.5 L4.6 6 L0 3.6 L-4.6 6 Z" />
         </g>
+        <g class="hd-goal" id="helm-goal" transform="rotate(0)">
+          <path d="M0 -14.6 L2.5 -17.2 L0 -19.8 L-2.5 -17.2 Z" />
+        </g>
       </svg>
       <div class="helm-read">
         <div class="helm-speed"><b id="helm-kn">0.0</b><span>kn</span></div>
         <div class="helm-sub"><span id="helm-hdg">N 000°</span><span class="helm-dot" aria-hidden="true">·</span><span id="helm-wind-txt">Canvas slack</span></div>
       </div>
+    </section>
+
+    <section class="logbook panel" id="logbook" aria-label="Logbook">
+      <div class="panel-head"><span>Logbook</span><output id="log-count">0 / 8 islands</output></div>
+      <ul class="log-list" id="log-islands"></ul>
+      <div class="log-foot">
+        <span>Messages found</span><output id="log-bottle-count">0 / 5</output>
+      </div>
+      <div class="log-next"><span>Next</span><output id="log-next">—</output></div>
     </section>
 
     <div class="hint" id="hint">
@@ -67,7 +79,7 @@
     </div>
 
     <section class="conditions panel" aria-label="Sea conditions">
-      <div class="panel-head"><span>Conditions</span><span class="live"><i></i>Live</span></div>
+      <div class="panel-head"><span>Conditions</span><button type="button" class="live live-btn" id="btn-live" aria-pressed="true" title="Live conditions — the sun and the weather change on their own."><i aria-hidden="true"></i><span id="live-state">Live</span></button></div>
       <div class="weather">
         <div class="row"><span id="weather-label">Weather</span><output id="weather-out">Clear</output></div>
         <div class="seg" id="weather-seg" role="group" aria-labelledby="weather-label">
@@ -88,7 +100,7 @@
       </div>
       <label for="sun">
         <span class="row"><span>Sun height</span><output id="sun-out">10°</output></span>
-        <input id="sun" type="range" min="0" max="1" step="0.005" value="0.17" />
+        <input id="sun" type="range" min="-1" max="1" step="0.005" value="0.17" />
       </label>
       <label for="sea">
         <span class="row"><span>Wave violence</span><output id="sea-out">Moderate</output></span>

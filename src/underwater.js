@@ -21,6 +21,7 @@ import { createMarineSnow } from './underwater/particles.js';
 const DEEP = new THREE.Color('#061f2c');
 const SHALLOW = new THREE.Color('#163d4a');
 const STORM = new THREE.Color('#141f2c');
+const NIGHT = new THREE.Color('#04101c');   // the water column once the sun is down
 const BAND = 0.06;             // metres of hysteresis around the waterline
 
 export function createUnderwater({ scene, camera, ocean, sky, rain = null, spray = null }) {
@@ -59,6 +60,10 @@ export function createUnderwater({ scene, camera, ocean, sky, rain = null, spray
     const clarity = clamp((ocean.uniforms.uClarity.value - 0.15) / 0.85, 0, 1);
     const nearSurface = 1 - smoothstep(1.0, 18.0, depth);      // lighter right under the waterline
     fogColor.copy(DEEP).lerp(SHALLOW, 0.25 + nearSurface * 0.55).lerp(STORM, storm * 0.72);
+    // Night drains the light out of the water column: the haze goes deep blue and dim
+    // (the surface dome's underwater colour follows via sky.setUnderwater below).
+    const night = clamp(sky.night || 0, 0, 1);
+    fogColor.lerp(NIGHT, night * 0.85).multiplyScalar(1 - night * 0.35);
     // Light filters down from the surface, so the water just beneath the eye is a little brighter.
     fogColor.multiplyScalar(0.95 + 0.25 * nearSurface);
     // The sea is thick: the reef and kelp read within a short swim of the eye, then

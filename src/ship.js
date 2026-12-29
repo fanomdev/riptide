@@ -273,6 +273,11 @@ export class Ship {
     // going grey-green, so the sails read bright from every heading.
     const sailMat = new THREE.MeshStandardMaterial({ map: sailTexture(false), roughness: 0.93, side: THREE.DoubleSide, color: 0xfbf6ea, emissive: 0x6b5533, emissiveIntensity: 0.42 });
     const mainSailMat = new THREE.MeshStandardMaterial({ map: sailTexture(true), roughness: 0.93, side: THREE.DoubleSide, color: 0xfbf6ea, emissive: 0x6b5533, emissiveIntensity: 0.42 });
+    // Kept so the night cycle can brighten the glass and dim the sails' day-time lift.
+    this.glowMat = glowMat;
+    this.sailMat = sailMat;
+    this.mainSailMat = mainSailMat;
+    this._night = -1;
 
     const addMesh = (geo, mat, x = 0, y = 0, z = 0, parent = group) => {
       const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); parent.add(m); return m;
@@ -678,6 +683,13 @@ export class Ship {
       const glow = new THREE.PointLight(0xffb055, 9, 9, 2);
       glow.position.set(0, this.roofY + 1.34, 5.42);
       group.add(glow);
+      this.glow = glow;
+      // A second, off-by-day lamp over the main deck: at night it spills warm lantern
+      // light across the planks, the masts and the foot of the sails.
+      const deckGlow = new THREE.PointLight(0xffc07a, 0, 18, 2);
+      deckGlow.position.set(0, this.roofY + 1.4, -0.4);
+      group.add(deckGlow);
+      this.deckGlow = deckGlow;
       for (const side of [-1, 1]) {
         addCylinder(side * 1.08, this.roofY + 0.6, 5.17, side * 1.08, this.roofY + 1.12, 5.17, 0.032, 0.026, darkWood, 6);
         addMesh(new THREE.SphereGeometry(0.11, 9, 7), glowMat, side * 1.08, this.roofY + 1.2, 5.17);
@@ -934,6 +946,25 @@ export class Ship {
 
     // Put every cloth vertex and yard in its lowered starting pose.
     this._updateSails(0, 0.35, false);
+  }
+
+  /**
+   * Night cycle hook (0 day .. 1 full night): the lantern glass and lamps come up as the
+   * sun goes down, and the sails lose their daylight lift so they do not glow in the dark.
+   */
+  setNight(n) {
+    const k = clamp(n, 0, 1);
+    if (k === this._night) return;
+    this._night = k;
+    if (this.glowMat) this.glowMat.emissiveIntensity = 1.35 + 4.95 * k;
+    if (this.glow) {
+      this.glow.intensity = 9 + 40 * k;
+      this.glow.distance = 9 + 12 * k;
+    }
+    if (this.deckGlow) this.deckGlow.intensity = 9 * k;
+    const sail = 1 - 0.55 * k;
+    if (this.sailMat) this.sailMat.emissiveIntensity = 0.42 * sail;
+    if (this.mainSailMat) this.mainSailMat.emissiveIntensity = 0.42 * sail;
   }
 
   /** Sample the ambient swell height at a point given as ship-local (x, z). */

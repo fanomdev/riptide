@@ -135,6 +135,7 @@ export function createLightUniforms() {
     uTanHalfFov: { value: Math.tan((50 * Math.PI) / 360) },
     uAspect: { value: 1 },
     uRayMix: { value: 1 },
+    uRayGold: { value: 0 },      // 0 cool daylight shafts .. 1 golden-hour shafts
   };
 }
 
@@ -153,6 +154,7 @@ const RAY_FRAG = /* glsl */ `
   uniform float uTanHalfFov;
   uniform float uAspect;
   uniform vec2 uRayRes;
+  uniform float uRayGold;
   ${LIGHT_GLSL}
 
   const int STEPS = 26;
@@ -195,7 +197,9 @@ const RAY_FRAG = /* glsl */ `
     float sunward = pow(mu, 9.0);
     acc += sunward * 0.16;
 
-    vec3 col = RAY_COLOR * RAY_GAIN * acc;
+    // Golden hour: the beams warm from teal daylight to low amber sun.
+    vec3 rayTint = mix(RAY_COLOR, vec3(0.62, 0.36, 0.12), clamp(uRayGold, 0.0, 1.0));
+    vec3 col = rayTint * RAY_GAIN * acc;
     gl_FragColor = vec4(col, 1.0);
   }
 `;
@@ -207,7 +211,7 @@ export function createRayMaterial(light) {
       uTime: light.uTime, uSunDir: light.uSunDir, uSurfaceY: light.uSurfaceY,
       uPattern: light.uPattern, uCausticMode: light.uCausticMode,
       uCamPos: light.uCamPos, uCamWorld: light.uCamWorld, uTanHalfFov: light.uTanHalfFov,
-      uAspect: light.uAspect, uRayRes: light.uRayRes,
+      uAspect: light.uAspect, uRayRes: light.uRayRes, uRayGold: light.uRayGold,
     },
     vertexShader: QUAD_VERT,
     fragmentShader: RAY_FRAG,

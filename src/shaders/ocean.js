@@ -188,6 +188,7 @@ export const OCEAN_FRAG = /* glsl */ `
   uniform float uClarity;
   uniform float uFoamAmount;
   uniform float uStorm;
+  uniform float uNight;      // 0 day .. 1 full night: the water body goes dark blue
   uniform float uRain;
   uniform float uFlash;
   uniform vec3 uFlashDir;
@@ -390,7 +391,9 @@ export const OCEAN_FRAG = /* glsl */ `
     float ndh = max(dot(n, Hv), 0.0);
     float vdh = max(dot(V, Hv), 0.0);
     float sunUp = smoothstep(-0.035, 0.04, L.y);
-    float glint = pow(ndh, 900.0) * 6.5 + pow(ndh, 220.0) * 1.0 + pow(ndh, 48.0) * 0.11 + pow(ndh, 8.0) * 0.022;
+    // At night the broad glint lobes are pulled back so the moon path stays a crisp
+    // silver streak over dark water instead of washing the whole sea pale blue.
+    float glint = pow(ndh, 900.0) * 6.5 + pow(ndh, 220.0) * 1.0 + (pow(ndh, 48.0) * 0.11 + pow(ndh, 8.0) * 0.022) * (1.0 - 0.7 * uNight);
     vec3 spec = uSunColor * fresnel(vdh) * glint * uSunIntensity * sunUp * 0.36;
     spec = min(spec, vec3(16.0));
 
@@ -403,18 +406,24 @@ export const OCEAN_FRAG = /* glsl */ `
 
     // A second, softer reflection lobe around the sun's horizon azimuth.
     float towardSun = pow(max(dot(normalize(vec3(-V.x, 0.0, -V.z)), normalize(vec3(L.x, 0.0, L.z))), 0.0), 12.0);
-    spec += uSunColor * vec3(1.0, 0.74, 0.46) * towardSun * (0.10 + 0.28 * pow(ndh, 14.0)) * uSunIntensity * sunUp * 0.07;
+    spec += uSunColor * vec3(1.0, 0.74, 0.46) * towardSun * (0.10 + 0.28 * pow(ndh, 14.0)) * uSunIntensity * sunUp * 0.07 * (1.0 - 0.8 * uNight);
 
     // ---- Water body ----
     // Close to the camera the body leans to deep blue: a thick column of water under
     // the hull rather than a shallow window onto the bottom.
     float depthMix = (smoothstep(-0.6, 1.0, surf.y) * 0.30 + 0.48 + (uClarity - 0.58) * 0.50) *
       mix(0.60, 1.0, smoothstep(8.0, 70.0, dist));
-    vec3 body = mix(uDeepColor, uShallowColor, depthMix) * mix(1.0, 0.52, uStorm);
-    float backlit = pow(max(dot(-V, L), 0.0), 4.0) * (1.0 - uStorm * 0.9);
+    // Night: scattered daylight drains out of the column, leaving a dim cold blue with a
+    // faint lift from the moon so the swell still reads against the dark sky.
+    // At night the shallows lose their turquoise too: clarity no longer brightens the
+    // column, so the sea reads as deep dark blue even with the Clarity slider high.
+    vec3 bodyCol = mix(mix(uDeepColor, uShallowColor, depthMix), uDeepColor, uNight * 0.75);
+    vec3 body = bodyCol * mix(1.0, 0.52, uStorm) * mix(1.0, 0.065, uNight);
+    body += vec3(0.0022, 0.0068, 0.0150) * uNight * mix(1.0, 0.55, uStorm) * (0.55 + 0.45 * uGain);
+    float backlit = pow(max(dot(-V, L), 0.0), 4.0) * (1.0 - uStorm * 0.9) * (1.0 - uNight * 0.88);
     body += uShallowColor * vec3(0.25, 0.75, 0.8) * backlit * 0.30 * (0.25 + 0.75 * uGain);
     float crest = smoothstep(0.35, 1.25, surf.y) * (1.0 - smoothstep(0.9, 1.65, abs(dot(n, V))));
-    body += uShallowColor * vec3(0.35, 1.0, 0.9) * crest * 0.55 * sunUp;
+    body += uShallowColor * vec3(0.35, 1.0, 0.9) * crest * 0.55 * sunUp * (1.0 - 0.93 * uNight);
     body += uFlashColor * uFlash * vec3(0.085, 0.115, 0.155) * (0.35 + 0.65 * uGain);
 
     vec3 base = body * (1.0 - F * 0.55) + refl * F * 1.04;
@@ -493,6 +502,8 @@ export const OCEAN_FRAG = /* glsl */ `
     vec3 skyAmbient = mix(uHorizon, uZenith, 0.45) * 0.95 + uSunColor * 0.30 * sunUp;
     vec3 foamLit = uFoamColor * (skyAmbient * 1.2 + uSunColor * uSunIntensity * 0.035 * max(dot(n, L), 0.0) * 1.6);
     foamLit += uSunColor * pow(max(dot(reflect(-V, n), L), 0.0), 5.0) * 0.10;
+    // Foam reads grey-blue under moonlight rather than paper white.
+    foamLit *= 1.0 - uNight * 0.80;
     // Foam is the first thing to light up when lightning flashes.
     foamLit += uFlashColor * uFlash * (0.55 + 0.75 * pow(max(dot(reflect(-V, n), LF), 0.0), 3.0));
 

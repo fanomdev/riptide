@@ -17,9 +17,13 @@ import { createFog } from './fog.js';
 import { view } from './viewCull.js';
 import { quality } from './quality.js';
 import { Ship } from './ship.js';
+import { createDolphins } from './dolphins.js';
+import { createLandmarks } from './landmarks.js';
+import { createVoyage } from './voyage.js';
 import { Spray } from './spray.js';
 import { BASE_WIND_ANGLE } from './waves.js';
 import { Weather, WEATHER_PRESETS, WEATHER_MODES } from './weather.js';
+import { Climate } from './climate.js';
 import { Rain } from './rain.js';
 import { Lightning } from './lightning.js';
 import { WeatherAudio } from './audio.js';
@@ -80,11 +84,24 @@ const reef = createReef(scene);
 // One light model shared by the marched god rays and the fish key (see underwater/light.js).
 const seaLife = createFish(scene, underwaterLight);
 const ship = new Ship(scene, ocean);
+// Dolphin pod that rides the bow wave whenever she has way on (see dolphins.js).
+const dolphins = createDolphins({ scene, ocean, ship });
 // Random islands: baked height fields loaded after start so the sea is playable at once.
 const islands = { ready: false, failed: null, group: null, list: [], seed: 0, triangles: 0, material: null };
-createIslands(scene).then((info) => Object.assign(islands, info)).catch((err) => { islands.failed = String(err && err.message || err); });
+// Landfalls on two of the islands (lighthouse, wreck); filled in once the islands exist.
+const landmarks = { ready: false, items: [], group: null, update() {}, getState: () => ({ ready: false, items: [] }) };
+// Quiet goals: logbook of islands, messages in bottles and the helm heading (see voyage.js).
+const voyage = { ready: false, update() {}, reset() {}, getState: () => ({ ready: false }) };
+createIslands(scene).then((info) => {
+  Object.assign(islands, info);
+  Object.assign(landmarks, createLandmarks({ scene, islands, view }));
+  Object.assign(voyage, createVoyage({ scene, ocean, ship, islands, view, notify }));
+}).catch((err) => { islands.failed = String(err && err.message || err); });
 const spray = new Spray(scene);
 const weather = new Weather('clear');
+// Live conditions: the day/night cycle and the weather scheduler run on their own
+// until the player takes a control (see climate.js and the Live switch).
+const climate = new Climate({ sun: sky.sunControl, weather: weather.mode });
 const audio = new WeatherAudio();
 const lightning = new Lightning(scene, audio);
 const rain = new Rain(scene);
@@ -561,10 +578,26 @@ diveBtn.addEventListener('click', () => toggleDive());
 }
 
 const sunInput = $('sun'), seaInput = $('sea'), clarityInput = $('clarity'), fogInput = $('fog');
+function sunLabel(v) {
+  const deg = Math.round(4 + v * (v >= 0 ? 38 : 26));
+  if (deg <= -12) return 'Night';
+  if (deg < 1) return 'Dusk';
+  if (deg < 9.5) return 'Golden hour';
+  return `${deg}°`;
+}
+/** Sun slider and label written by the live cycle, without taking the controls over. */
+function showSun(v) {
+  sunInput.value = String(v);
+  $('sun-out').textContent = sunLabel(v);
+}
 function onSun() {
+  // Setting the sun by hand holds the whole cycle (weather included) until Live
+  // is pressed again, so the scene stays exactly where it was left.
+  climate.hold();
   const v = parseFloat(sunInput.value);
   sky.setSunControl(v);
-  $('sun-out').textContent = `${Math.round(4 + v * 38)}°`;
+  $('sun-out').textContent = sunLabel(v);
+  syncLive();
 }
 function seaLabel(v) {
   if (v < 0.18) return 'Glassy';
@@ -658,7 +691,20 @@ function applyWeatherUI(mode) {
   out.dataset.mode = mode;
 }
 
-function setWeather(mode, { immediate = false, announce = true } = {}) {
+/** Live switch state: one chip that says whether the cycle is running or held. */
+function syncLive() {
+  const live = climate.live;
+  const btn = $('btn-live');
+  if (!btn) return;
+  btn.setAttribute('aria-pressed', live ? 'true' : 'false');
+  $('live-state').textContent = live ? 'Live' : 'Held';
+  btn.title = live
+    ? 'Live conditions — a slow day and night, with weather rolling through on its own. Next change in ' + Math.ceil(climate.pending) + ' s.'
+    : 'Conditions held. Use the controls, or press Live to resume the cycle.';
+}
+
+/** Apply a weather mode (the shared core: the switch and the live scheduler both use it). */
+function applyWeather(mode, { immediate = false, announce = true } = {}) {
   if (!WEATHER_PRESETS[mode]) return false;
   audio.unlock();
   const changed = weather.set(mode, immediate);
@@ -666,6 +712,31 @@ function setWeather(mode, { immediate = false, announce = true } = {}) {
   applyWeatherUI(weather.mode);
   if (changed && announce) notify(WEATHER_NOTES[weather.mode], 2600);
   return true;
+}
+
+function setWeather(mode, { immediate = false, announce = true } = {}) {
+  // Picking a weather by hand hands the conditions over until Live is pressed again.
+  climate.hold();
+  const ok = applyWeather(mode, { immediate, announce });
+  syncLive();
+  return ok;
+}
+
+/**
+ * Live switch. Held -> resume the cycle from where the sun and the weather were left.
+ * Running -> hold them where they are, for hand sailing through one fixed evening.
+ */
+function toggleLive() {
+  if (climate.live) {
+    climate.hold();
+    syncLive();
+    notify('Conditions held — the sun and the weather stay where they are.', 2200);
+    return;
+  }
+  climate.resume(sky.sunControl, weather.mode);
+  sky.setSunControl(climate.sun);
+  syncLive();
+  notify('Live conditions — a slow day and night, with weather rolling through on its own.', 2800);
 }
 
 function triggerLightning(opts = {}) {
@@ -685,6 +756,7 @@ function setSound(on, { announce = false, unlock = true } = {}) {
 
 for (const [mode, btn] of weatherBtns) btn.addEventListener('click', () => setWeather(mode));
 soundBtn.addEventListener('click', () => setSound(!audio.enabled, { announce: true }));
+$('btn-live').addEventListener('click', toggleLive);
 
 // ---------------- Sizing ----------------
 const _bufSize = new THREE.Vector2();
@@ -722,6 +794,7 @@ function applyQuality() {
   resize();
   fog.setQuality({ steps: quality.preset.fogSteps, clearPass: quality.preset.fogClear, ao: quality.preset.ao });
   sky.setShadowQuality(quality.preset.shadow);
+  sky.setCloudQuality({ steps: quality.preset.cloudSteps });
   spray.setQuality({ emit: quality.preset.sprayEmit, stride: quality.preset.sprayStride });
   rain.setQuality({ streaks: quality.preset.rainStreaks });
   lens.setQuality({ rayScale: quality.preset.rayScale, sheet: quality.preset.lensSheet });
@@ -740,8 +813,12 @@ for (const [mode, btn] of qualityBtns) btn.addEventListener('click', () => setQu
 quality.bind({ onChange: applyQuality, onResize: () => resize() });
 
 // ---------------- Initial state ----------------
-onSun(); onSea(); onClarity(); onFog();
+// The sliders' own values, applied without holding the live cycle (onSun() would).
+sky.setSunControl(parseFloat(sunInput.value));
+showSun(parseFloat(sunInput.value));
+onSea(); onClarity(); onFog();
 applyWeatherUI(weather.mode);
+syncLive();
 setSound(true, { unlock: false });
 setJoystick(0, 0, false);
 updateCamera(1 / 60);
@@ -753,8 +830,13 @@ let frameCount = 0;
 
 const api = {
   ready: false, frameCount: 0, renderer, scene, camera, sky, ocean, ripple, ship, seabed, kelp, reef, seaLife, spray, orbit, deckLook, state,
-  weather, rain, lightning, audio, dive, underwater, lens, fog, underwaterLight,
-  churn, islands, viewCull: view,
+  weather, climate, rain, lightning, audio, dive, underwater, lens, fog, underwaterLight,
+  churn, islands, viewCull: view, dolphins, landmarks, voyage,
+  getDolphins: () => dolphins.getState(),
+  setDolphins: (v) => dolphins.setForce(v),
+  getLandmarks: () => landmarks.getState(),
+  getVoyage: () => voyage.getState(),
+  resetVoyage: () => voyage.reset(),
   landHeightAt: (x, z) => landHeightAt(islands, x, z),
   keepOffshore: (s) => keepShipOffshore(islands, s),
   getIslands: () => ({
@@ -793,7 +875,24 @@ const api = {
     fog: fog.density, fogHeight: fog.height,
   }),
   getSun: () => sky.sunControl,
+  getNight: () => ({
+    sunControl: sky.sunControl, elevationDeg: +THREE.MathUtils.radToDeg(sky.elevation).toFixed(2),
+    night: +sky.night.toFixed(3), golden: +sky.golden.toFixed(3),
+    keyDir: sky.keyDir.toArray().map((v) => +v.toFixed(3)), keySpec: +sky.keySpec.toFixed(3),
+    moonDir: sky.moonDir.toArray().map((v) => +v.toFixed(3)),
+    ship: { glow: ship.glow ? +ship.glow.intensity.toFixed(2) : 0, deck: ship.deckGlow ? +ship.deckGlow.intensity.toFixed(2) : 0, glowMat: ship.glowMat ? +ship.glowMat.emissiveIntensity.toFixed(2) : 0 },
+    background: scene.background.getHexString(),
+  }),
   setSun: (v) => { sunInput.value = String(v); onSun(); sky.setSunControl(v, true); },
+  // Live conditions: the slow day/night cycle and the weather scheduler (see climate.js).
+  getClimate: () => ({
+    live: climate.live, phase: +climate.phase.toFixed(4), sun: +climate.sun.toFixed(4),
+    secondsToChange: +climate.pending.toFixed(1), daySeconds: climate.day, next: climate.weather,
+  }),
+  setLive: (on) => {
+    if (!!on !== climate.live) toggleLive();
+    return climate.live;
+  },
   setFog: (v) => { fogInput.value = String(v); onFog(); },
   getFog: () => ({ scale: fog.scale, density: fog.density, active: fog.active, steps: fog.steps, clearPass: fog.clearPass, ao: fog.ao }),
   getShadow: () => ({
@@ -831,6 +930,11 @@ function frame(now) {
   // down (and adaptive tiers lower the render scale); comfortable ones step back up.
   quality.tick(rawDt);
 
+  // Live cycle first, so the smoothed weather and sky below pick up its new targets.
+  climate.update(dt, {
+    sun: (v) => { showSun(v); sky.setSunControl(v); },
+    weather: (mode) => { applyWeather(mode, { announce: true }); syncLive(); },
+  });
   weather.update(dt);
   // The ship carries on under the surface (drifting on the swell) but ignores the helm
   // while the player is away diving; the camera blends back to her on exit.
@@ -862,6 +966,10 @@ function frame(now) {
   // Keep the sun's shadow box centred on the ship wherever she sails.
   sky.setKeyTarget(ship.baseX, ship.heave + 2.2, ship.baseZ);
   sky.update(elapsed, camera, dt);
+  // Lanterns and deck lamps come up as the sun goes down (see Ship.setNight).
+  ship.setNight(sky.night);
+  // Landfall lamps and the lighthouse beams follow the night too (see landmarks.js).
+  landmarks.update(ocean.time, sky.night, fog.density);
   // Island surface: swash runs up the beaches on the sea state, shallows catch sunlit
   // caustics, and rain / sun / sky drive the wet sheen (see shaders/island.js).
   tickIslands(islands, ocean.time, ocean.uniforms.uGain.value, sky.sunDir, sky.sunColor, sky.dark, sky.horizon, weather.rain, lightning.flash);
@@ -873,6 +981,10 @@ function frame(now) {
   scene.background.copy(sky.horizon).multiplyScalar(0.82 + lightning.flash * 0.25);
   // V wake streaming off the stern quarters while she makes way forward.
   ocean.setWake(ship.baseX, ship.baseZ, -Math.sin(ship.yaw), -Math.cos(ship.yaw), ship.wakeStrength, dt);
+  // The dolphin pod follows the ship's slots and the live swell height.
+  dolphins.update(dt);
+  // Logbook landfalls, bottle pickups and the helm heading for whatever is nearest to find.
+  voyage.update(dt, elapsed);
   ocean.update(dt, camera, sky, state.seaState, reflectHidden, weather, lightning);
   seabed.update(ocean.time, sky, camera, ocean.uniforms.uUnder.value);
   kelp.update(dt, ocean.time, sky, camera, ocean.uniforms.uGain.value, ocean.uniforms.uUnder.value);
